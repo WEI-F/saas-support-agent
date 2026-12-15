@@ -13,7 +13,7 @@ dependencies = [
     "pyjwt>=2.15.1",
     "sqlalchemy[asyncio]",
     "pydantic-settings==2.16.4",
+    "structlog>=26.1.0",
 ]
 
-[tool.fastapi]
-entrypoint = "src.main:app"
+
