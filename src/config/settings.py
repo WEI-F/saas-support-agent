@@ -1,26 +1,55 @@
-from pydantic import computed_field
+from pathlib import Path
+
+from pydantic import computed_field, Field, PostgresDsn
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+APP_ROOT = Path(__file__).resolve().parents[2]
 
-class Settings(BaseSettings):
+class EnvSettings(BaseSettings):
+    """公共settings"""
+    model_config =SettingsConfigDict(
+        env_file=(APP_ROOT / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore"
+    )
 
-    """database"""
-    db_host: str|None = None
-    db_port: int=5432
-    db_user: str|None = None
-    db_password: str|None = None
-    db_name: str|None = None
+# APP 相关配置
+class AppSettings(EnvSettings):
+    name: str = Field(alias="APP_NAME")
+    host: str = Field(alias="APP_HOST")
+    port: int = Field(alias="APP_PORT")
+    debug: bool = Field(alias="APP_DEBUG", default=True, description="是否开启debug")
 
-    model_config = SettingsConfigDict(env_file=".env",extra="allow")
-
+# 数据库相关配置
+class DatabaseSettings(EnvSettings):
+    host: str = Field(alias="DB_HOST")
+    port: int = Field(alias="DB_PORT")
+    name: str = Field(alias="DB_NAME")
+    user: str = Field(alias="DB_USER")
+    password: str = Field(alias="DB_PASSWORD")
+    pool_size: int = Field(alias="DB_POOL_SIZE")
+    max_overflow: int = Field(alias="DB_MAX_OVERFLOW")
+    echo: bool = Field(alias="DB_ECHO")
 
     # database url
     @computed_field
     @property
-    def database_url(self)->str:
-        return (
-            f"postgresql+asyncpg://{str(self.db_user)}:{str(self.db_password)}"
-            f"@{str(self.db_host)}:{self.db_port}/{str(self.db_name)}"
-        )
+    def url(self) -> str:
+        return PostgresDsn.build(
+            scheme="postgresql+asyncpg",
+            host=self.host,
+            port=self.port,
+            username=self.user,
+            password=self.password,
+        ).encoded_string()
+
+# 日志相关配置
+class LoggingSettings(EnvSettings):
+    level: str = Field(alias="LOGGING_LEVEL")
+
+class Settings(BaseSettings):
+    app: AppSettings = Field(default_factory=AppSettings)
+    db: DatabaseSettings = Field(default_factory=DatabaseSettings)
+
 
 settings = Settings()

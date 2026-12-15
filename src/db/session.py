@@ -4,10 +4,11 @@ from src.config.settings import settings
 
 # 创建engine
 engine = create_async_engine(
-    url=settings.database_url,
-    echo=True,
-    pool_size=10,
-    max_overflow=10
+    url=settings.db.url,
+    echo=settings.db.echo,
+    pool_size=settings.db.pool_size,
+    max_overflow=settings.db.max_overflow,
+
 )
 
 # 创建session
