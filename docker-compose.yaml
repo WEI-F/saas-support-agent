@@ -1,0 +1,35 @@
+services:
+  db:
+    image: postgres:16
+    container_name: saas-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME}
+      TZ: Asia/Shanghai
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # 不映射端口：只有 app 容器能访问，最安全
+    # 需要宿主机直连时再加 ports: ["127.0.0.1:5432:5432"]
+
+  app:
+    build: .
+    container_name: saas-app
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      TZ: Asia/Shanghai
+    depends_on:
+      db:
+        condition: service_healthy     # 等数据库就绪，而不是只等容器启动
+    ports:
+      - "127.0.0.1:8000:8000"          # 只本机访问；对外要配反向代理
+
+volumes:
+  pgdata:

@@ -36,7 +36,7 @@ class DatabaseSettings(EnvSettings):
     @property
     def url(self) -> str:
         return PostgresDsn.build(
-            scheme="postgresql+asyncpg",
+                scheme="postgresql+asyncpg",
             host=self.host,
             port=self.port,
             username=self.user,
