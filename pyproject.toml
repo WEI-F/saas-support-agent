@@ -1,0 +1,19 @@
+[project]
+name = "saas-support-agent"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "asyncpg>=0.32.0",
+    "datetime>=6.0",
+    "fastapi[standard]==0.168.0",
+    "path>=17.1.1",
+    "pwdlib[argon2]>=0.4.2",
+    "pydantic>=2.14.4",
+    "pygments>=2.21.0",
+    "pyjwt>=2.15.1",
+    "sqlalchemy[asyncio]",
+    "pydantic-settings==2.16.4",
+]
+
+[tool.fastapi]
+entrypoint = "src.main:app"
