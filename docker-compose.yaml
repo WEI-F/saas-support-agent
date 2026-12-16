@@ -22,9 +22,7 @@ services:
     build: .
     container_name: saas-app
     restart: unless-stopped
-    environment:
-      DATABASE_URL: postgresql+asyncpg://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}
-      TZ: Asia/Shanghai
+    env_file: .env
     depends_on:
       db:
         condition: service_healthy     # 等数据库就绪，而不是只等容器启动
