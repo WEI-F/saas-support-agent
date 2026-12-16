@@ -6,7 +6,7 @@ from uuid import UUID
 from sqlalchemy import String,func
 from sqlalchemy.orm import mapped_column,Mapped
 
-from db.base import CreateAtMixin, UpdateAtMixin
+from src.db.base import CreateAtMixin, UpdateAtMixin
 from src.db.base import Base
 
 
