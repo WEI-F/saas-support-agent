@@ -30,7 +30,7 @@ services:
       db:
         condition: service_healthy     # 等数据库就绪，而不是只等容器启动
     ports:
-      - "127.0.0.1:8000:8000"          # 只本机访问；对外要配反向代理
+      - "0.0.0.0:8000:8000"          # 只本机访问；对外要配反向代理
 
 volumes:
   pgdata:
