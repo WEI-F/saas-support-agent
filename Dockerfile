@@ -6,7 +6,7 @@ RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple uv
 
 # 2. 用 uv.lock 精确装依赖（同样走清华源）
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project \
+RUN uv sync  --no-dev --no-install-project \
     --default-index https://pypi.tuna.tsinghua.edu.cn/simple
 
 # 3. 复制代码
