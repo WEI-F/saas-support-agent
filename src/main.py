@@ -5,6 +5,9 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from src.modules.user import api
 from src.core.logging import configure_logging,get_logger
+from src.db.base import Base
+from src.db.session import engine
+from src.modules.user.models import User
 
 configure_logging(settings.logging.level)
 logger = get_logger(__name__)
@@ -16,6 +19,8 @@ async def lifespan(app: FastAPI):
     try:
         # 导入数据库管理函数，初始化
         await check_database()
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
         yield
     finally:
         # 关闭数据库连接池
