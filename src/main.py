@@ -1,9 +1,11 @@
 import uvicorn
 
+import test
 from src.config.settings import settings
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from src.modules.user import api
+from src.test import testApi
 from src.core.logging import configure_logging,get_logger
 from src.db.base import Base
 from src.db.session import engine
@@ -19,8 +21,6 @@ async def lifespan(app: FastAPI):
     try:
         # 导入数据库管理函数，初始化
         await check_database()
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
         yield
     finally:
         # 关闭数据库连接池
@@ -41,7 +41,7 @@ async def health():
     return {"status": "ok"}
 
 app.include_router(api.API_ROUTER)
-
+app.include_router(testApi.API_ROUTER)
 
 if __name__ == "__main__":
     uvicorn.run(

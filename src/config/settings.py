@@ -36,21 +36,29 @@ class DatabaseSettings(EnvSettings):
     @property
     def url(self) -> str:
         return PostgresDsn.build(
-                scheme="postgresql+asyncpg",
+            scheme="postgresql+asyncpg",
             host=self.host,
             port=self.port,
             username=self.user,
             password=self.password,
+            path=self.name
         ).encoded_string()
 
 # 日志相关配置
 class LoggingSettings(EnvSettings):
     level: str = Field(alias="LOGGING_LEVEL")
 
+# 安全相关配置
+class SecuritySettings(EnvSettings):
+    secret_key: str = Field(alias="SECRET_KEY")
+    algorithm: str = Field(alias="ALGORITHM")
+    access_token_expire_minutes: int = Field(alias="ACCESS_TOKEN_EXPIRE_MINUTES")
+
 class Settings(BaseSettings):
     app: AppSettings = Field(default_factory=AppSettings)
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
+    security: SecuritySettings = Field(default_factory=SecuritySettings)
 
 
 settings = Settings()

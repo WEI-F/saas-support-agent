@@ -1,0 +1,15 @@
+# dependencies
+/node_modules
+
+# build
+/dist
+/dist-ssr
+
+# cache
+.vite
+node_modules/.tmp
+
+# local
+*.local
+.DS_Store
+npm-debug.log*

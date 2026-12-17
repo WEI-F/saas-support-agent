@@ -1,13 +1,14 @@
-from typing import List
+from typing import List, Any
 
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.security import hash_password
 from src.modules.user.models import User
+from src.core.security import hash_password, verify_password
 from src.modules.user.repositories import UserRepository
 from src.modules.user.schemas import UserCreate
+
 
 class UserService:
     def __init__(self, session: AsyncSession, repo: UserRepository | None = None):
@@ -26,9 +27,9 @@ class UserService:
             raise HTTPException(status_code=400, detail="用户名已存在")
 
         user = User(
+            username = username,
+            password=hash_password(user.password),
             email = email,
-            password = hash_password(user.password),
-            username = username
         )
 
         self.repo.add(user)
@@ -40,6 +41,18 @@ class UserService:
             raise HTTPException(status_code=400, detail=str(exc))
 
         await self.session.refresh(user)
+        return user
+
+    async def get_by_username(self, username: str) -> User:
+        user = await self.repo.get_by_username(username)
+        if user is None:
+            raise HTTPException(status_code=401, detail="不正确的用户名或密码")
+        return user
+
+    async def authenticate_user(self, username: str, password: str) -> User:
+        user = await self.get_by_username(username)
+        if not verify_password(password, user.password):
+            raise HTTPException(status_code=401, detail="不正确的用户名或密码")
         return user
 
     async def get_all_users(self,skip:int = 0,limit:int = 100) -> List[User] | None:
