@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from src.config.settings import settings
 from src.db.base import Base
 import src.modules.user.models
-import src.modules.chat_treads.models
+import src.modules.chat_threads.models
 
 from alembic import context
 

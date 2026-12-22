@@ -31,7 +31,7 @@ async def login(service: UserServiceDps, form_data: OAuth2PasswordRequestForm = 
 
     # 创建token
     access_token_expires = timedelta(minutes=security.ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = security.create_access_token(data={"sub":user.username}, expires_delta=access_token_expires)
+    access_token = security.create_access_token(data={"sub":str(user.id)}, expires_delta=access_token_expires)
 
     return {"access_token": access_token, "token_type": "bearer"}
 

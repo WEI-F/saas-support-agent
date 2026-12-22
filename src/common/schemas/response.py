@@ -1,9 +1,11 @@
-from pydantic import BaseModel
+
 from typing import Generic,TypeVar
+
+from src.common.schemas.base_schema import BaseSchema
 
 T = TypeVar("T")
 
-class APIResponse(BaseModel,Generic[T]):
+class APIResponse(BaseSchema,Generic[T]):
     """统一API响应结构"""
     code: int = 200
     message: str = "操作成功"

@@ -1,6 +1,7 @@
 from datetime import timedelta, datetime, UTC
 
 import jwt
+from fastapi import HTTPException
 from fastapi.security import OAuth2PasswordBearer
 from pwdlib import PasswordHash
 
@@ -33,3 +34,10 @@ def create_access_token(data : dict, expires_delta : timedelta | None = None):
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
+
+# 解码
+def decode_access_token(token: str):
+    try:
+        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401,detail="无效或已过期的凭证")
