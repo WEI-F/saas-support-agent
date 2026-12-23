@@ -1,7 +1,8 @@
 from uuid import UUID
 
-from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.modules.chat_threads.exceptions import ChatThreadNotFound
 from src.modules.chat_threads.models import ChatThreads
 from src.modules.chat_threads.repositories import ChatThreadRepository
 
@@ -28,7 +29,7 @@ class ChatThreadService:
     async def rename(self,chat_thread_id:UUID,user_id:UUID,title:str)-> ChatThreads:
         chat_thread = await self.repo.get_by_id(chat_thread_id,user_id)
         if chat_thread is None:
-            raise HTTPException(status_code=404, detail="会话不存在")
+            raise ChatThreadNotFound()
         chat_thread.title = title
         await self.session.commit()
         await self.session.refresh(chat_thread)
@@ -38,7 +39,7 @@ class ChatThreadService:
     async def delete(self,chat_thread_id:UUID,user_id:UUID)-> ChatThreads:
         chat_thread = await self.repo.get_by_id(chat_thread_id,user_id)
         if chat_thread is None:
-            raise HTTPException(status_code=404, detail="会话不存在")
+            raise ChatThreadNotFound()
         await self.session.delete(chat_thread)
         await self.session.commit()
         return chat_thread
