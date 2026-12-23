@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
-import { apiFetch, errorMessage, saveToken } from "@/lib/api"
+import { login, register, saveToken } from "@/lib/api"
 
 type Mode = "login" | "register"
 
@@ -31,15 +31,8 @@ export default function Login() {
   const [error, setError] = useState<string | null>(null)
 
   async function handleLogin() {
-    const res = await fetch("/api/user/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ username, password }),
-    })
-    const data: unknown = await res.json().catch(() => null)
-    if (!res.ok) throw new Error(errorMessage(data))
-    const token = (data as { access_token: string }).access_token
-    saveToken(token)
+    const data = await login(username, password)
+    saveToken(data.access_token)
     navigate("/dashboard")
   }
 
@@ -52,15 +45,7 @@ export default function Login() {
         await handleLogin()
       } else {
         // 注册成功后自动登录，直接进入后台
-        await apiFetch(
-          "/api/user/register",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ username, password, email }),
-          },
-          { token: false },
-        )
+        await register(username, password, email)
         await handleLogin()
       }
     } catch (err) {
@@ -249,9 +234,6 @@ export default function Login() {
             </motion.div>
           </form>
 
-          <p className="mt-6 text-center text-xs text-white/30">
-            开发环境通过 Vite 代理转发 /api → http://127.0.0.1:8000
-          </p>
         </div>
       </motion.div>
     </div>

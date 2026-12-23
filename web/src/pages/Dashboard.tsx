@@ -1,221 +1,503 @@
 import { useCallback, useEffect, useState } from "react"
-import { motion } from "motion/react"
+import { AnimatePresence, motion } from "motion/react"
 import { useNavigate } from "react-router-dom"
 import {
   AlertCircle,
   Bot,
   Loader2,
   LogOut,
-  Mail,
+  MessageSquare,
+  Pencil,
+  Plus,
   RefreshCw,
-  Users,
+  Send,
+  Trash2,
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card"
-import { apiFetch, clearToken, hasToken, type APIResponse, type UserRead } from "@/lib/api"
+  ApiError,
+  clearToken,
+  createChatThread,
+  deleteChatThread,
+  getChatThreads,
+  hasToken,
+  renameChatThread,
+  type ChatRead,
+} from "@/lib/api"
+import { cn } from "@/lib/utils"
+
+/** "2026-12-23T14:30:00" → "12-23 14:30" */
+function formatTime(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ""
+  return d.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  })
+}
 
 export default function Dashboard() {
   const navigate = useNavigate()
-  const [users, setUsers] = useState<UserRead[]>([])
+  const [threads, setThreads] = useState<ChatRead[]>([])
+  const [activeId, setActiveId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // 重命名相关：editingId 为正在编辑的会话 id，draftTitle 为输入中的新标题
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [draftTitle, setDraftTitle] = useState("")
+  const [renaming, setRenaming] = useState(false)
+  // 删除相关：confirmId 为等待确认删除的会话 id，deletingId 为请求中的会话 id
+  const [confirmId, setConfirmId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
 
-  const loadUsers = useCallback(async () => {
+  const loadThreads = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
-      const res = await apiFetch<APIResponse<UserRead[]>>(
-        "/api/user/get_users?limit=100",
-      )
-      setUsers(Array.isArray(res.data) ? res.data : [])
+      const list = await getChatThreads()
+      setThreads(list)
+      // 刷新后保持选中项；若已不存在或未选中，自动选第一条
+      setActiveId((prev) => {
+        if (prev && list.some((t) => t.id === prev)) return prev
+        return list[0]?.id ?? null
+      })
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearToken()
+        navigate("/", { replace: true })
+        return
+      }
       setError(err instanceof Error ? err.message : "加载失败")
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [navigate])
 
   useEffect(() => {
     if (!hasToken()) {
       navigate("/", { replace: true })
       return
     }
-    void loadUsers()
-  }, [navigate, loadUsers])
+    void loadThreads()
+  }, [navigate, loadThreads])
+
+  async function handleCreate() {
+    if (creating) return
+    setCreating(true)
+    setError(null)
+    try {
+      const thread = await createChatThread("新会话")
+      setThreads((prev) => [thread, ...prev])
+      setActiveId(thread.id)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearToken()
+        navigate("/", { replace: true })
+        return
+      }
+      setError(err instanceof Error ? err.message : "创建失败")
+    } finally {
+      setCreating(false)
+    }
+  }
 
   function handleLogout() {
     clearToken()
     navigate("/", { replace: true })
   }
 
+  function startRename(t: ChatRead) {
+    setEditingId(t.id)
+    setDraftTitle(t.title)
+    setConfirmId(null)
+  }
+
+  function cancelRename() {
+    if (renaming) return
+    setEditingId(null)
+    setDraftTitle("")
+  }
+
+  async function commitRename() {
+    if (!editingId || renaming) return
+    const title = draftTitle.trim()
+    // 没改动或空标题：直接退出编辑
+    const original = threads.find((t) => t.id === editingId)?.title
+    if (!title || title === original) {
+      setEditingId(null)
+      setDraftTitle("")
+      return
+    }
+
+    setRenaming(true)
+    setError(null)
+    try {
+      const updated = await renameChatThread(editingId, title)
+      // 替换这条会话并按 updated_at 倒序重排（改名会刷新 updated_at，会话浮到顶部）
+      setThreads((prev) =>
+        [...prev.filter((t) => t.id !== updated.id), updated].sort((a, b) =>
+          b.updated_at.localeCompare(a.updated_at),
+        ),
+      )
+      setEditingId(null)
+      setDraftTitle("")
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearToken()
+        navigate("/", { replace: true })
+        return
+      }
+      // 出错保持编辑态，方便直接改重试
+      setError(err instanceof Error ? err.message : "重命名失败")
+    } finally {
+      setRenaming(false)
+    }
+  }
+
+  async function confirmDelete(t: ChatRead) {
+    if (deletingId) return
+    setDeletingId(t.id)
+    setError(null)
+    try {
+      await deleteChatThread(t.id)
+      // 从列表移除；若删的是当前选中项，自动选中剩余第一条
+      const next = threads.filter((x) => x.id !== t.id)
+      setThreads(next)
+      if (activeId === t.id) setActiveId(next[0]?.id ?? null)
+      setConfirmId(null)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearToken()
+        navigate("/", { replace: true })
+        return
+      }
+      // 出错保持确认态，方便直接重试
+      setError(err instanceof Error ? err.message : "删除失败")
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
+  const active = threads.find((t) => t.id === activeId) ?? null
+
   return (
-    <div className="relative min-h-screen overflow-hidden bg-gradient-to-b from-slate-950 via-slate-950 to-indigo-950/50">
+    <div className="relative flex h-screen overflow-hidden bg-gradient-to-b from-slate-950 via-slate-950 to-indigo-950/50">
       {/* 顶部光斑 */}
       <div
         aria-hidden
-        className="pointer-events-none absolute -top-40 left-1/3 size-96 rounded-full bg-indigo-600/20 blur-3xl"
+        className="pointer-events-none absolute -top-40 right-1/4 size-96 rounded-full bg-indigo-600/20 blur-3xl"
       />
 
-      {/* 顶栏 */}
-      <header className="sticky top-0 z-10 border-b border-white/10 bg-black/40 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex size-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-fuchsia-500 shadow-lg shadow-indigo-500/30">
-              <Bot className="size-5 text-white" />
-            </div>
-            <h1 className="text-lg font-semibold text-white">SaaS 支持代理</h1>
-            <Badge
-              variant="secondary"
-              className="border-white/10 bg-white/5 text-white/60"
-            >
-              已连接
-            </Badge>
+      {/* ============ 左侧会话栏 ============ */}
+      <aside className="relative z-10 flex w-72 shrink-0 flex-col border-r border-white/10 bg-black/30 backdrop-blur-xl">
+        {/* 品牌区 */}
+        <header className="flex items-center gap-3 border-b border-white/10 px-5 py-4">
+          <div className="flex size-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-fuchsia-500 shadow-lg shadow-indigo-500/30">
+            <Bot className="size-5 text-white" />
           </div>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void loadUsers()}
-              disabled={loading}
-              className="border-white/10 bg-white/5 text-white/80 hover:bg-white/10 hover:text-white"
-            >
-              <RefreshCw className={loading ? "animate-spin" : ""} />
-              刷新
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleLogout}
-              className="border-white/10 bg-white/5 text-white/80 hover:bg-white/10 hover:text-white"
-            >
-              <LogOut />
-              退出
-            </Button>
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-semibold text-white">
+              SaaS 支持代理
+            </h1>
+            <p className="text-xs text-white/40">{threads.length} 个会话</p>
           </div>
-        </div>
-      </header>
+        </header>
 
-      <main className="relative z-10 mx-auto max-w-6xl px-6 py-10">
-        {/* 统计卡片 */}
-        <div className="mb-10 grid gap-4 sm:grid-cols-3">
-          {[
-            { label: "用户总数", value: String(users.length), icon: Users },
-            { label: "接口状态", value: error ? "异常" : "正常", icon: AlertCircle },
-            { label: "数据源", value: "get_users", icon: Mail },
-          ].map((item, i) => (
-            <motion.div
-              key={item.label}
-              initial={{ opacity: 0, y: 16 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: i * 0.08, duration: 0.5 }}
-              whileHover={{ y: -4 }}
-              className="rounded-xl border border-white/10 bg-white/[0.04] p-5 backdrop-blur-xl"
-            >
-              <div className="flex items-center justify-between">
-                <p className="text-sm text-white/50">{item.label}</p>
-                <item.icon
-                  className={`size-4 ${
-                    item.label === "接口状态" && error
-                      ? "text-red-400"
-                      : "text-indigo-400"
-                  }`}
+        {/* 新建会话 */}
+        <div className="p-3">
+          <Button
+            onClick={() => void handleCreate()}
+            disabled={creating}
+            className="w-full bg-gradient-to-r from-indigo-500 to-fuchsia-500 font-medium text-white shadow-lg shadow-indigo-500/25 hover:from-indigo-400 hover:to-fuchsia-400"
+          >
+            {creating ? (
+              <Loader2 className="animate-spin" />
+            ) : (
+              <Plus className="size-4" />
+            )}
+            新建会话
+          </Button>
+        </div>
+
+        {/* 会话列表 */}
+        <nav className="flex-1 space-y-1 overflow-y-auto px-3 pb-3">
+          {loading && (
+            <div className="space-y-1.5">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="h-14 animate-pulse rounded-lg border border-white/10 bg-white/[0.04]"
                 />
-              </div>
-              <p className="mt-2 text-3xl font-bold text-white">{item.value}</p>
-            </motion.div>
-          ))}
-        </div>
+              ))}
+            </div>
+          )}
 
-        <motion.h2
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.3 }}
-          className="mb-4 text-xl font-semibold text-white"
-        >
-          用户列表
-        </motion.h2>
+          {!loading && threads.length === 0 && (
+            <div className="mt-8 flex flex-col items-center gap-3 px-4 text-center">
+              <MessageSquare className="size-8 text-white/20" />
+              <p className="text-sm text-white/40">
+                还没有会话
+                <br />
+                点击「新建会话」开始
+              </p>
+            </div>
+          )}
 
-        {/* 加载骨架 */}
-        {loading && (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <div
-                key={i}
-                className="h-36 animate-pulse rounded-xl border border-white/10 bg-white/[0.04]"
-              />
+          <AnimatePresence initial={false}>
+            {threads.map((t, i) => (
+              <motion.div
+                key={t.id}
+                layout
+                initial={{ opacity: 0, x: -12 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -12 }}
+                transition={{ duration: 0.25, delay: Math.min(i * 0.03, 0.2) }}
+                className="group relative"
+              >
+                {editingId === t.id ? (
+                  /* 重命名编辑态 */
+                  <div className="flex items-center gap-3 rounded-lg border border-indigo-400/40 bg-white/10 px-3 py-2">
+                    <MessageSquare className="size-4 shrink-0 text-indigo-300" />
+                    <div className="min-w-0 flex-1">
+                      <input
+                        autoFocus
+                        value={draftTitle}
+                        disabled={renaming}
+                        maxLength={200}
+                        onChange={(e) => setDraftTitle(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault()
+                            void commitRename()
+                          } else if (e.key === "Escape") {
+                            e.preventDefault()
+                            cancelRename()
+                          }
+                        }}
+                        onBlur={cancelRename}
+                        placeholder="输入新标题"
+                        className="w-full rounded-md border border-white/20 bg-black/40 px-2 py-1 text-sm text-white placeholder:text-white/30 outline-none focus:border-indigo-400/60"
+                      />
+                      <span className="block px-1 pt-0.5 text-xs text-white/30">
+                        {renaming ? "保存中…" : "回车保存，Esc 取消"}
+                      </span>
+                    </div>
+                    {renaming && (
+                      <Loader2 className="size-4 shrink-0 animate-spin text-indigo-300" />
+                    )}
+                  </div>
+                ) : confirmId === t.id ? (
+                  /* 删除确认态：行内二次确认，防止误删 */
+                  <div className="flex items-center gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2">
+                    <Trash2 className="size-4 shrink-0 text-red-400" />
+                    <span className="min-w-0 flex-1 truncate text-sm text-red-200">
+                      删除「{t.title}」？
+                    </span>
+                    {deletingId === t.id ? (
+                      <Loader2 className="size-4 shrink-0 animate-spin text-red-300" />
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void confirmDelete(t)}
+                          className="rounded-md bg-red-500/80 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-red-500"
+                        >
+                          删除
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmId(null)}
+                          className="rounded-md border border-white/20 px-2.5 py-1 text-xs text-white/60 transition-colors hover:bg-white/10 hover:text-white"
+                        >
+                          取消
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setActiveId(t.id)}
+                      onDoubleClick={() => startRename(t)}
+                      title="双击重命名"
+                      className={cn(
+                        "flex w-full items-center gap-3 rounded-lg border py-2.5 pl-3 pr-16 text-left transition-colors",
+                        t.id === activeId
+                          ? "border-indigo-400/30 bg-white/10 text-white"
+                          : "border-transparent text-white/60 hover:bg-white/5 hover:text-white/90",
+                      )}
+                    >
+                      <MessageSquare
+                        className={cn(
+                          "size-4 shrink-0",
+                          t.id === activeId ? "text-indigo-300" : "text-white/30",
+                        )}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">
+                          {t.title}
+                        </span>
+                        <span className="block text-xs text-white/30">
+                          {formatTime(t.updated_at)}
+                        </span>
+                      </span>
+                    </button>
+                    {/* 悬停出现的重命名按钮 */}
+                    <button
+                      type="button"
+                      title="重命名"
+                      onClick={() => startRename(t)}
+                      className={cn(
+                        "absolute right-8 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-white/40 transition-all hover:bg-white/10 hover:text-white",
+                        t.id === activeId
+                          ? "opacity-100"
+                          : "opacity-0 group-hover:opacity-100",
+                      )}
+                    >
+                      <Pencil className="size-3.5" />
+                    </button>
+                    {/* 悬停出现的删除按钮：点击进入行内确认态，不直接删 */}
+                    <button
+                      type="button"
+                      title="删除"
+                      onClick={() => setConfirmId(t.id)}
+                      className={cn(
+                        "absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-white/40 transition-all hover:bg-red-500/20 hover:text-red-300",
+                        t.id === activeId
+                          ? "opacity-100"
+                          : "opacity-0 group-hover:opacity-100",
+                      )}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </>
+                )}
+              </motion.div>
             ))}
-          </div>
-        )}
+          </AnimatePresence>
+        </nav>
 
-        {/* 错误态 */}
-        {!loading && error && (
-          <div className="flex flex-col items-center gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-6 py-12 text-center">
-            <AlertCircle className="size-8 text-red-400" />
-            <p className="text-red-300">{error}</p>
+        {/* 底部操作 */}
+        <footer className="flex items-center justify-between gap-2 border-t border-white/10 p-3">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void loadThreads()}
+            disabled={loading}
+            className="border-white/10 bg-white/5 text-white/80 hover:bg-white/10 hover:text-white"
+          >
+            <RefreshCw className={loading ? "animate-spin" : ""} />
+            刷新
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleLogout}
+            className="border-white/10 bg-white/5 text-white/80 hover:bg-white/10 hover:text-white"
+          >
+            <LogOut />
+            退出
+          </Button>
+        </footer>
+      </aside>
+
+      {/* ============ 主区域 ============ */}
+      <main className="relative z-10 flex min-w-0 flex-1 flex-col">
+        {/* 错误横幅 */}
+        {error && (
+          <div className="flex items-center justify-between gap-3 border-b border-red-500/30 bg-red-500/10 px-6 py-3">
+            <div className="flex min-w-0 items-center gap-2 text-sm text-red-300">
+              <AlertCircle className="size-4 shrink-0" />
+              <span className="truncate">{error}</span>
+            </div>
             <Button
               variant="outline"
-              onClick={() => void loadUsers()}
-              className="border-red-500/30 text-red-300 hover:bg-red-500/10"
+              size="sm"
+              onClick={() => void loadThreads()}
+              className="shrink-0 border-red-500/30 text-red-300 hover:bg-red-500/10"
             >
-              <RefreshCw />
               重试
             </Button>
           </div>
         )}
 
-        {/* 用户卡片 */}
-        {!loading && !error && (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {users.length === 0 && (
-              <p className="col-span-full rounded-xl border border-white/10 bg-white/[0.04] px-6 py-12 text-center text-white/50">
-                还没有用户，去登录页注册一个吧
-              </p>
-            )}
-            {users.map((user, i) => (
-              <motion.div
-                key={user.id}
-                initial={{ opacity: 0, y: 16 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: i * 0.06, duration: 0.4 }}
-                whileHover={{ y: -6, scale: 1.01 }}
+        {active ? (
+          <>
+            {/* 会话标题栏 */}
+            <header className="flex items-center gap-3 border-b border-white/10 bg-black/20 px-8 py-4 backdrop-blur">
+              <MessageSquare className="size-5 text-indigo-400" />
+              <h2 className="min-w-0 flex-1 truncate text-lg font-semibold text-white">
+                {active.title}
+              </h2>
+              <Badge
+                variant="secondary"
+                className="border-white/10 bg-white/5 text-white/40"
               >
-                <Card className="border-white/10 bg-white/[0.04] shadow-xl shadow-black/30 backdrop-blur-xl">
-                  <CardHeader className="flex-row items-center gap-4 space-y-0">
-                    <div className="flex size-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 to-fuchsia-500 text-lg font-bold text-white">
-                      {user.username.charAt(0).toUpperCase()}
-                    </div>
-                    <div className="min-w-0">
-                      <CardTitle className="truncate text-white">
-                        {user.username}
-                      </CardTitle>
-                      <CardDescription className="truncate text-white/50">
-                        {user.email}
-                      </CardDescription>
-                    </div>
-                  </CardHeader>
-                  <CardContent>
-                    <p className="truncate font-mono text-xs text-white/30">
-                      ID: {user.id}
-                    </p>
-                  </CardContent>
-                </Card>
-              </motion.div>
-            ))}
-          </div>
-        )}
+                创建于 {formatTime(active.created_at)}
+              </Badge>
+            </header>
 
-        {loading && (
-          <div className="sr-only">
-            <Loader2 className="animate-spin" />
-          </div>
+            {/* 聊天区占位（后端暂无消息接口） */}
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex flex-1 flex-col items-center justify-center gap-4 px-8 text-center">
+                <div className="flex size-16 items-center justify-center rounded-2xl border border-white/10 bg-gradient-to-br from-indigo-500/20 to-fuchsia-500/20">
+                  <Bot className="size-8 text-indigo-300" />
+                </div>
+                <p className="text-lg font-medium text-white">消息功能开发中</p>
+                <p className="max-w-sm text-sm text-white/40">
+                  当前会话「{active.title}」已就绪。等后端加上消息接口后，这里就是聊天区。
+                </p>
+              </div>
+
+              {/* 禁用的输入条 */}
+              <div className="p-6">
+                <div className="mx-auto flex max-w-3xl items-center gap-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 opacity-60">
+                  <input
+                    disabled
+                    placeholder="输入消息（消息接口上线后可用）"
+                    className="min-w-0 flex-1 bg-transparent text-white placeholder:text-white/30 outline-none"
+                  />
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    disabled
+                    className="shrink-0 text-white/40"
+                    aria-label="发送"
+                  >
+                    <Send className="size-4" />
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </>
+        ) : (
+          !loading && (
+            <div className="flex flex-1 flex-col items-center justify-center gap-4 px-8 text-center">
+              <div className="flex size-20 items-center justify-center rounded-3xl border border-white/10 bg-white/[0.04]">
+                <Bot className="size-10 text-indigo-300" />
+              </div>
+              <p className="text-lg font-medium text-white">
+                选择或新建一个会话
+              </p>
+              <p className="max-w-sm text-sm text-white/40">
+                在左侧点击已有会话继续，或点击「新建会话」开始新的对话。
+              </p>
+              <Button
+                onClick={() => void handleCreate()}
+                disabled={creating}
+                className="mt-2 bg-gradient-to-r from-indigo-500 to-fuchsia-500 font-medium text-white shadow-lg shadow-indigo-500/25 hover:from-indigo-400 hover:to-fuchsia-400"
+              >
+                {creating ? <Loader2 className="animate-spin" /> : <Plus />}
+                新建会话
+              </Button>
+            </div>
+          )
         )}
       </main>
     </div>

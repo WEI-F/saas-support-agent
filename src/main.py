@@ -1,15 +1,12 @@
 import uvicorn
 
-import test
 from src.config.settings import settings
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
-from src.modules.user import api
+from src.modules.user import api as user_api
+from src.modules.chat_threads import api as chat_threads_api
 from src.test import testApi
 from src.core.logging import configure_logging,get_logger
-from src.db.base import Base
-from src.db.session import engine
-from src.modules.user.models import User
 
 configure_logging(settings.logging.level)
 logger = get_logger(__name__)
@@ -28,7 +25,6 @@ async def lifespan(app: FastAPI):
 
 
 # 初始化FastApi
-
 app = FastAPI(
     lifespan=lifespan,
     title=settings.app.name,
@@ -40,8 +36,9 @@ async def health():
     logger.info("系统环境健康")
     return {"status": "ok"}
 
-app.include_router(api.API_ROUTER)
+app.include_router(user_api.API_ROUTER)
 app.include_router(testApi.API_ROUTER)
+app.include_router(chat_threads_api.API_ROUTER)
 
 if __name__ == "__main__":
     uvicorn.run(

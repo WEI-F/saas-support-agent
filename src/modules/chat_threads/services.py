@@ -1,12 +1,9 @@
-import uuid
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from modules import chat_threads
-from modules.chat_threads.models import ChatThreads
-from modules.chat_threads.repositories import ChatThreadRepository
-from modules.user.models import User
+from src.modules.chat_threads.models import ChatThreads
+from src.modules.chat_threads.repositories import ChatThreadRepository
 
 
 class ChatThreadService:
@@ -20,4 +17,28 @@ class ChatThreadService:
         self.repo.add(chat_thread)
         await self.session.commit()
         await self.session.refresh(chat_thread)
+        return chat_thread
+
+    # 查询当前用户所有会话
+    async def list(self,user_id:UUID):
+        chat_threads = await self.repo.list_by_user(user_id)
+        return chat_threads
+
+    # 重命名当前会话
+    async def rename(self,chat_thread_id:UUID,user_id:UUID,title:str)-> ChatThreads:
+        chat_thread = await self.repo.get_by_id(chat_thread_id,user_id)
+        if chat_thread is None:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        chat_thread.title = title
+        await self.session.commit()
+        await self.session.refresh(chat_thread)
+        return chat_thread
+
+    # 删除会话
+    async def delete(self,chat_thread_id:UUID,user_id:UUID)-> ChatThreads:
+        chat_thread = await self.repo.get_by_id(chat_thread_id,user_id)
+        if chat_thread is None:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        await self.session.delete(chat_thread)
+        await self.session.commit()
         return chat_thread
