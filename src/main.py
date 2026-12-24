@@ -1,29 +1,41 @@
 import uvicorn
 from starlette.responses import JSONResponse
 
+from src.agents.myAgent import init_my_agent
 from src.core.exceptions import BaseAppException
 from src.config.settings import settings
 from contextlib import asynccontextmanager
 from fastapi import FastAPI,Request
 from src.modules.user import api as user_api
 from src.modules.chat_threads import api as chat_threads_api
+from src.modules.chat import api as chat_api
 from src.test import testApi
 from src.core.logging import configure_logging,get_logger
 
 configure_logging(settings.logging.level)
 logger = get_logger(__name__)
 
-# 初始化生命周钩子
+# 初始化生命周期钩子
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from src.db.session import check_database,close_database
+    from src.agents.memory.checkpointer import init_checkpointer,close_checkpointer
     try:
-        # 导入数据库管理函数，初始化
+        # 初始化数据库连接池
         await check_database()
+        # 初始化checkpointer连接池
+        checkpointer = await init_checkpointer()
+        # 初始化agent
+        agent = await init_my_agent(checkpointer)
+        app.state.agent = agent
+        app.state.checkpointer = checkpointer
+        logger.info("agent初始化完毕")
         yield
     finally:
         # 关闭数据库连接池
         await close_database()
+        # 关闭checkpointer连接池
+        await close_checkpointer()
 
 
 # 初始化FastApi
@@ -43,6 +55,7 @@ async def health():
 app.include_router(user_api.API_ROUTER)
 app.include_router(testApi.API_ROUTER)
 app.include_router(chat_threads_api.API_ROUTER)
+app.include_router(chat_api.API_ROUTER)
 
 # 全局异常处理
 @app.exception_handler(BaseAppException)

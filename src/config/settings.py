@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import computed_field, Field, PostgresDsn
+from pydantic import computed_field, Field, PostgresDsn, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 APP_ROOT = Path(__file__).resolve().parents[2]
@@ -10,7 +10,8 @@ class EnvSettings(BaseSettings):
     model_config =SettingsConfigDict(
         env_file=(APP_ROOT / ".env"),
         env_file_encoding="utf-8",
-        extra="ignore"
+        extra="ignore",
+        env_ignore_empty=True
     )
 
 # APP 相关配置
@@ -44,6 +45,19 @@ class DatabaseSettings(EnvSettings):
             path=self.name
         ).encoded_string()
 
+    # checkpoint
+    @computed_field
+    @property
+    def checkpoint_url(self) -> str:
+        return PostgresDsn.build(
+            scheme="postgresql",
+            host=self.host,
+            port=self.port,
+            username=self.user,
+            password=self.password,
+            path=self.name
+        ).encoded_string()
+
 # 日志相关配置
 class LoggingSettings(EnvSettings):
     level: str = Field(alias="LOGGING_LEVEL")
@@ -54,11 +68,25 @@ class SecuritySettings(EnvSettings):
     algorithm: str = Field(alias="ALGORITHM")
     access_token_expire_minutes: int = Field(alias="ACCESS_TOKEN_EXPIRE_MINUTES")
 
-class Settings(BaseSettings):
+# 大模型相关配置
+class LLMSettings(EnvSettings):
+    """大模型相关配置（OpenAI 兼容协议）"""
+    api_key: str = Field(alias="LLM_API_KEY")
+    base_url: str = Field(alias="LLM_BASE_URL")
+    model: str = Field(alias="LLM_MODEL")
+    temperature: float = Field(alias="LLM_TEMPERATURE", default=0.7, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(alias="LLM_MAX_TOKENS", default=None)
+    timeout: float = Field(alias="LLM_TIMEOUT", default=60.0, gt=0)
+    max_retries: int = Field(alias="LLM_MAX_RETRIES", default=2, ge=0)
+    streaming: bool = Field(alias="LLM_STREAM",default=True)
+
+
+class Settings(EnvSettings):
     app: AppSettings = Field(default_factory=AppSettings)
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
     security: SecuritySettings = Field(default_factory=SecuritySettings)
+    llm: LLMSettings = Field(default_factory=LLMSettings)
 
 
 settings = Settings()

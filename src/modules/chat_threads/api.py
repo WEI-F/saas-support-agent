@@ -15,7 +15,7 @@ def get_chat_thread_service(session:SessionDps) -> ChatThreadService:
 
 ChatThreadServiceDps = Annotated[ChatThreadService,Depends(get_chat_thread_service)]
 
-API_ROUTER = APIRouter(prefix="/api/chat-threads", tags=["chat"])
+API_ROUTER = APIRouter(prefix="/api/chat-threads", tags=["chat-thread"])
 
 @API_ROUTER.post("",response_model=APIResponse[ChatRead])
 async def create_chat_thread(

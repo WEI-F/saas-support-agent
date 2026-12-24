@@ -1,10 +1,13 @@
 import uuid
 from typing import Annotated
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException,Request
+from langchain_openai import ChatOpenAI
+from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.agents.model.client import get_chat_model
 from src.core import security
 from src.core.security import oauth2_scheme
 from src.modules.user.models import User
@@ -32,3 +35,15 @@ async def get_current_user(
     return user
 
 CurrentUserDps =Annotated[User, Depends(get_current_user)]
+
+# llm依赖
+def get_chat_model_dep()->ChatOpenAI:
+    return get_chat_model()
+
+LLMDps =Annotated[ChatOpenAI, Depends(get_chat_model_dep)]
+
+# agent依赖
+def get_agent(request: Request) -> CompiledStateGraph:
+    return request.app.state.agent
+
+AgentDps = Annotated[CompiledStateGraph, Depends(get_agent)]
