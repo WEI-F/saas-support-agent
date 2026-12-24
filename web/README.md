@@ -32,7 +32,7 @@ web/
 │   │   └── utils.ts         # cn() 类名合并
 │   ├── pages/
 │   │   ├── Login.tsx        # 暗黑玻璃拟态登录/注册页（接 /api/user/login、/register）
-│   │   └── Dashboard.tsx    # 用户列表后台（接 /api/user/get_users）
+│   │   └── Dashboard.tsx    # 会话管理 + 基础对话（接 /api/chat-threads、/api/v1/chat）
 │   ├── App.tsx              # 路由
 │   └── main.tsx
 └── vite.config.ts           # @ 别名 + /api 代理
@@ -45,5 +45,13 @@ web/
 | `POST /api/user/login` | 登录（OAuth2 表单格式），成功存 `localStorage.saas_token` |
 | `POST /api/user/register` | 注册后自动登录 |
 | `GET /api/user/get_users` | 用户列表（带 Bearer Token） |
+| `GET /api/chat-threads` | 当前用户的会话列表 |
+| `POST /api/chat-threads` | 新建会话 |
+| `PATCH /api/chat-threads/{id}` | 重命名会话 |
+| `DELETE /api/chat-threads/{id}` | 删除会话 |
+| `POST /api/v1/chat` | 发送消息 `{ thread_id, message }`，返回助手回复文本（当前为一次性返回，非流式） |
 
 > 后端目前**没有配置 CORS**，所以不要直接跨域调 8000 端口；开发时走 Vite 代理即可。
+>
+> 后端暂未提供消息历史查询接口，前端会把每个会话的消息缓存在 `localStorage`（key: `saas_chat_messages_v1`），
+> 刷新页面后仍能展示；退出登录或删除会话时会清理对应缓存。

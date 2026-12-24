@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import type { KeyboardEvent } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { useNavigate } from "react-router-dom"
 import {
@@ -12,6 +13,7 @@ import {
   RefreshCw,
   Send,
   Trash2,
+  UserRound,
 } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -24,6 +26,7 @@ import {
   getChatThreads,
   hasToken,
   renameChatThread,
+  sendChatMessage,
   type ChatRead,
 } from "@/lib/api"
 import { cn } from "@/lib/utils"
@@ -40,6 +43,120 @@ function formatTime(iso: string): string {
   })
 }
 
+type ChatRole = "user" | "assistant"
+
+interface ChatMessage {
+  id: string
+  role: ChatRole
+  content: string
+  createdAt: string
+}
+
+/** 后端暂无“消息历史”接口，前端先把每个会话的消息缓存在 localStorage，刷新后仍可展示 */
+const CHAT_CACHE_KEY = "saas_chat_messages_v1"
+
+/** 空会话时展示的快捷提问（点击后填入输入框，可再编辑） */
+const QUICK_PROMPTS = [
+  "帮我介绍一下你能做什么",
+  "客户反馈账号无法登录，应该怎么排查？",
+  "帮我写一封产品续费提醒邮件",
+]
+
+function createMessageId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID()
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function isChatMessage(value: unknown): value is ChatMessage {
+  if (!value || typeof value !== "object") return false
+  const m = value as Record<string, unknown>
+  return (
+    typeof m.id === "string" &&
+    (m.role === "user" || m.role === "assistant") &&
+    typeof m.content === "string" &&
+    typeof m.createdAt === "string"
+  )
+}
+
+function loadMessageCache(): Record<string, ChatMessage[]> {
+  try {
+    const raw = localStorage.getItem(CHAT_CACHE_KEY)
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
+    const result: Record<string, ChatMessage[]> = {}
+    for (const [threadId, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!Array.isArray(value)) continue
+      const messages = value.filter(isChatMessage)
+      if (messages.length > 0) result[threadId] = messages
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
+/** 单条消息气泡 */
+function MessageBubble({ message }: { message: ChatMessage }) {
+  const isUser = message.role === "user"
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.2 }}
+      className={cn("flex items-start gap-3", isUser && "flex-row-reverse")}
+    >
+      {isUser ? (
+        <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/10 text-white/70">
+          <UserRound className="size-4" />
+        </div>
+      ) : (
+        <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-fuchsia-500 shadow-lg shadow-indigo-500/20">
+          <Bot className="size-4 text-white" />
+        </div>
+      )}
+      <div
+        className={cn(
+          "max-w-[80%] px-4 py-2.5 text-sm leading-relaxed",
+          isUser
+            ? "rounded-2xl rounded-tr-md bg-gradient-to-br from-indigo-500 to-fuchsia-500 text-white shadow-lg shadow-indigo-500/20"
+            : "rounded-2xl rounded-tl-md border border-white/10 bg-white/[0.06] text-white/90",
+        )}
+      >
+        <p className="whitespace-pre-wrap break-words">{message.content}</p>
+      </div>
+    </motion.div>
+  )
+}
+
+/** 助手思考中的三点动画 */
+function TypingBubble() {
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      className="flex items-start gap-3"
+      role="status"
+    >
+      <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-fuchsia-500 shadow-lg shadow-indigo-500/20">
+        <Bot className="size-4 text-white" />
+      </div>
+      <div className="flex items-center gap-1.5 rounded-2xl rounded-tl-md border border-white/10 bg-white/[0.06] px-4 py-3.5">
+        {[0, 1, 2].map((i) => (
+          <span
+            key={i}
+            className="size-1.5 animate-bounce rounded-full bg-white/50"
+            style={{ animationDelay: `${i * 0.15}s` }}
+          />
+        ))}
+        <span className="sr-only">助手正在思考…</span>
+      </div>
+    </motion.div>
+  )
+}
+
 export default function Dashboard() {
   const navigate = useNavigate()
   const [threads, setThreads] = useState<ChatRead[]>([])
@@ -54,6 +171,19 @@ export default function Dashboard() {
   // 删除相关：confirmId 为等待确认删除的会话 id，deletingId 为请求中的会话 id
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  // 对话相关：messagesByThread 按会话 id 存消息；pendingByThread 标记"等待助手回复中"
+  const [messagesByThread, setMessagesByThread] =
+    useState<Record<string, ChatMessage[]>>(loadMessageCache)
+  const [pendingByThread, setPendingByThread] = useState<Record<string, boolean>>({})
+  const [input, setInput] = useState("")
+  const [chatErrorByThread, setChatErrorByThread] = useState<Record<string, string>>({})
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const bottomRef = useRef<HTMLDivElement>(null)
+  const activeIdRef = useRef<string | null>(null)
+  // 已删除的会话 id：防止在途请求返回后把消息写回已删除的会话
+  const deletedIdsRef = useRef<Set<string>>(new Set())
+  // 正在等待回复的会话 id：同步防重入（避免连点发送 / 连按回车重复请求）
+  const inFlightRef = useRef<Set<string>>(new Set())
 
   const loadThreads = useCallback(async () => {
     setLoading(true)
@@ -61,6 +191,17 @@ export default function Dashboard() {
     try {
       const list = await getChatThreads()
       setThreads(list)
+      // 清理本地缓存里已被其他端删除的会话消息
+      setMessagesByThread((prev) => {
+        const validIds = new Set(list.map((t) => t.id))
+        let changed = false
+        const next: Record<string, ChatMessage[]> = {}
+        for (const [id, messages] of Object.entries(prev)) {
+          if (validIds.has(id)) next[id] = messages
+          else changed = true
+        }
+        return changed ? next : prev
+      })
       // 刷新后保持选中项；若已不存在或未选中，自动选第一条
       setActiveId((prev) => {
         if (prev && list.some((t) => t.id === prev)) return prev
@@ -86,6 +227,44 @@ export default function Dashboard() {
     void loadThreads()
   }, [navigate, loadThreads])
 
+  // 记录当前选中的会话 id，供异步回调里判断用户是否还停留在该会话
+  useEffect(() => {
+    activeIdRef.current = activeId
+  }, [activeId])
+
+  // 消息缓存写入 localStorage（配额不足或被禁用时静默忽略）
+  useEffect(() => {
+    try {
+      localStorage.setItem(CHAT_CACHE_KEY, JSON.stringify(messagesByThread))
+    } catch {
+      /* ignore */
+    }
+  }, [messagesByThread])
+
+  // 切换会话时清空输入并把焦点放回输入框
+  useEffect(() => {
+    setInput("")
+    const frame = requestAnimationFrame(() => inputRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [activeId])
+
+  // 输入框随内容自动增高（上限 160px）
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = "auto"
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`
+  }, [input])
+
+  const activeMessages = activeId ? (messagesByThread[activeId] ?? []) : []
+  const activePending = activeId ? Boolean(pendingByThread[activeId]) : false
+  const activeChatError = activeId ? (chatErrorByThread[activeId] ?? null) : null
+
+  // 新消息 / 等待回复时滚动到底部
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ block: "end" })
+  }, [activeId, activeMessages.length, activePending])
+
   async function handleCreate() {
     if (creating) return
     setCreating(true)
@@ -108,7 +287,106 @@ export default function Dashboard() {
 
   function handleLogout() {
     clearToken()
+    try {
+      localStorage.removeItem(CHAT_CACHE_KEY)
+    } catch {
+      /* ignore */
+    }
     navigate("/", { replace: true })
+  }
+
+  function clearThreadError(threadId: string) {
+    setChatErrorByThread((prev) => {
+      if (!(threadId in prev)) return prev
+      const next = { ...prev }
+      delete next[threadId]
+      return next
+    })
+  }
+
+  /** 发送消息到指定会话：乐观插入用户消息 → 调后端 → 追加助手回复；失败则撤回并还原输入 */
+  async function submitMessage(threadId: string, rawText: string) {
+    const text = rawText.trim()
+    if (!text || inFlightRef.current.has(threadId)) return
+    inFlightRef.current.add(threadId)
+
+    clearThreadError(threadId)
+    setInput("")
+
+    const userMessage: ChatMessage = {
+      id: createMessageId(),
+      role: "user",
+      content: text,
+      createdAt: new Date().toISOString(),
+    }
+    setMessagesByThread((prev) => ({
+      ...prev,
+      [threadId]: [...(prev[threadId] ?? []), userMessage],
+    }))
+    setPendingByThread((prev) => ({ ...prev, [threadId]: true }))
+
+    try {
+      const reply = await sendChatMessage(threadId, text)
+      if (deletedIdsRef.current.has(threadId)) return
+      const assistantMessage: ChatMessage = {
+        id: createMessageId(),
+        role: "assistant",
+        content: reply.trim() || "（助手返回了空回复，请重试）",
+        createdAt: new Date().toISOString(),
+      }
+      setMessagesByThread((prev) => ({
+        ...prev,
+        [threadId]: [...(prev[threadId] ?? []), assistantMessage],
+      }))
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearToken()
+        navigate("/", { replace: true })
+        return
+      }
+      if (deletedIdsRef.current.has(threadId)) return
+      // 发送失败：撤回刚插入的用户消息，把内容放回输入框，方便直接重试
+      setMessagesByThread((prev) => {
+        const remaining = (prev[threadId] ?? []).filter((m) => m.id !== userMessage.id)
+        const next = { ...prev }
+        if (remaining.length > 0) next[threadId] = remaining
+        else delete next[threadId]
+        return next
+      })
+      setChatErrorByThread((prev) => ({
+        ...prev,
+        [threadId]: err instanceof Error ? err.message : "发送失败，请稍后重试",
+      }))
+      if (activeIdRef.current === threadId) {
+        setInput((current) => current || text)
+      }
+    } finally {
+      inFlightRef.current.delete(threadId)
+      setPendingByThread((prev) => {
+        if (!(threadId in prev)) return prev
+        const next = { ...prev }
+        delete next[threadId]
+        return next
+      })
+    }
+  }
+
+  function handleSend() {
+    if (!activeId || activePending) return
+    void submitMessage(activeId, input)
+  }
+
+  /** Enter 发送，Shift + Enter 换行；中文输入法组词期间的回车不发送 */
+  function handleComposerKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault()
+      handleSend()
+    }
+  }
+
+  function fillQuickPrompt(prompt: string) {
+    setInput(prompt)
+    inputRef.current?.focus()
   }
 
   function startRename(t: ChatRead) {
@@ -165,6 +443,15 @@ export default function Dashboard() {
     setError(null)
     try {
       await deleteChatThread(t.id)
+      // 标记为已删除，并清掉该会话的前端消息缓存
+      deletedIdsRef.current.add(t.id)
+      setMessagesByThread((prev) => {
+        if (!(t.id in prev)) return prev
+        const next = { ...prev }
+        delete next[t.id]
+        return next
+      })
+      clearThreadError(t.id)
       // 从列表移除；若删的是当前选中项，自动选中剩余第一条
       const next = threads.filter((x) => x.id !== t.id)
       setThreads(next)
@@ -443,35 +730,101 @@ export default function Dashboard() {
               </Badge>
             </header>
 
-            {/* 聊天区占位（后端暂无消息接口） */}
+            {/* 聊天区 */}
             <div className="flex min-h-0 flex-1 flex-col">
-              <div className="flex flex-1 flex-col items-center justify-center gap-4 px-8 text-center">
-                <div className="flex size-16 items-center justify-center rounded-2xl border border-white/10 bg-gradient-to-br from-indigo-500/20 to-fuchsia-500/20">
-                  <Bot className="size-8 text-indigo-300" />
+              {activeMessages.length === 0 && !activePending ? (
+                /* 空会话：欢迎语 + 快捷提问 */
+                <div className="flex flex-1 flex-col items-center justify-center gap-4 px-8 text-center">
+                  <div className="flex size-16 items-center justify-center rounded-2xl border border-white/10 bg-gradient-to-br from-indigo-500/20 to-fuchsia-500/20">
+                    <Bot className="size-8 text-indigo-300" />
+                  </div>
+                  <div>
+                    <p className="text-lg font-medium text-white">
+                      开始新的对话
+                    </p>
+                    <p className="mt-1 max-w-sm text-sm text-white/40">
+                      描述你的问题，助手会记住本会话的上下文；也可以从下面的快捷提问开始。
+                    </p>
+                  </div>
+                  <div className="mt-1 flex max-w-lg flex-wrap justify-center gap-2">
+                    {QUICK_PROMPTS.map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        onClick={() => fillQuickPrompt(prompt)}
+                        className="rounded-full border border-white/10 bg-white/[0.04] px-3.5 py-1.5 text-xs text-white/60 transition-colors hover:border-indigo-400/40 hover:bg-indigo-500/10 hover:text-white"
+                      >
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <p className="text-lg font-medium text-white">消息功能开发中</p>
-                <p className="max-w-sm text-sm text-white/40">
-                  当前会话「{active.title}」已就绪。等后端加上消息接口后，这里就是聊天区。
-                </p>
-              </div>
+              ) : (
+                /* 消息列表 */
+                <div
+                  role="log"
+                  aria-live="polite"
+                  className="min-h-0 flex-1 overflow-y-auto px-6 py-6"
+                >
+                  <div className="mx-auto flex max-w-3xl flex-col gap-5">
+                    {activeMessages.map((message) => (
+                      <MessageBubble key={message.id} message={message} />
+                    ))}
+                    {activePending && <TypingBubble />}
+                    <div ref={bottomRef} />
+                  </div>
+                </div>
+              )}
 
-              {/* 禁用的输入条 */}
-              <div className="p-6">
-                <div className="mx-auto flex max-w-3xl items-center gap-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 opacity-60">
-                  <input
-                    disabled
-                    placeholder="输入消息（消息接口上线后可用）"
-                    className="min-w-0 flex-1 bg-transparent text-white placeholder:text-white/30 outline-none"
-                  />
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    disabled
-                    className="shrink-0 text-white/40"
-                    aria-label="发送"
-                  >
-                    <Send className="size-4" />
-                  </Button>
+              {/* 输入区 */}
+              <div className="border-t border-white/10 bg-black/20 px-6 py-4 backdrop-blur">
+                <div className="mx-auto max-w-3xl">
+                  {activeChatError && (
+                    <div className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-300">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <AlertCircle className="size-4 shrink-0" />
+                        <span className="truncate">{activeChatError}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => activeId && clearThreadError(activeId)}
+                        className="shrink-0 text-xs text-red-200/70 transition-colors hover:text-red-100"
+                      >
+                        关闭
+                      </button>
+                    </div>
+                  )}
+                  <div className="flex items-end gap-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 transition-colors focus-within:border-indigo-400/50 focus-within:bg-white/[0.07]">
+                    <textarea
+                      ref={inputRef}
+                      value={input}
+                      onChange={(e) => setInput(e.target.value)}
+                      onKeyDown={handleComposerKeyDown}
+                      rows={1}
+                      placeholder={
+                        activePending
+                          ? "助手正在回复中…"
+                          : "输入消息，Enter 发送，Shift + Enter 换行"
+                      }
+                      className="max-h-40 min-h-6 flex-1 resize-none bg-transparent text-sm leading-6 text-white placeholder:text-white/30 outline-none"
+                    />
+                    <Button
+                      size="icon"
+                      onClick={handleSend}
+                      disabled={activePending || !input.trim()}
+                      aria-label="发送"
+                      className="shrink-0 rounded-xl bg-gradient-to-r from-indigo-500 to-fuchsia-500 text-white shadow-lg shadow-indigo-500/25 hover:from-indigo-400 hover:to-fuchsia-400 disabled:opacity-40"
+                    >
+                      {activePending ? (
+                        <Loader2 className="animate-spin" />
+                      ) : (
+                        <Send className="size-4" />
+                      )}
+                    </Button>
+                  </div>
+                  <p className="mt-2 text-center text-xs text-white/30">
+                    回复由 AI 生成，请注意甄别
+                  </p>
                 </div>
               </div>
             </div>

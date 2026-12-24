@@ -129,7 +129,7 @@ export function register(username: string, password: string, email: string) {
   )
 }
 
-/** 获取当前用户的会话列表（响应是裸数组 list[ChatRead]，不是信封） */
+/** 获取当前用户的会话列表（信封响应，apiFetch 已自动拆出 data） */
 export function getChatThreads() {
   return apiFetch<ChatRead[]>("/api/chat-threads")
 }
@@ -144,11 +144,8 @@ export function createChatThread(title: string) {
 }
 
 /**
- * 重命名会话。
- * 注意：后端 DELETE 已改成路径参数，但 PATCH 目前仍是 query 风格
- * （api.py: `@API_ROUTER.patch("")` + `chat_thread_id: UUID` 裸参数 → PATCH /api/chat-threads?chat_thread_id=…）。
- * 若后端 PATCH 也改成 PATCH /api/chat-threads/{id}，只需把下一行 URL 改成
- * `/api/chat-threads/${encodeURIComponent(id)}`。
+ * 重命名会话：PATCH /api/chat-threads/{id}（REST 路径参数）。
+ * 返回更新后的会话对象（信封已由 apiFetch 拆出）。
  */
 export function renameChatThread(id: string, title: string) {
   return apiFetch<ChatRead>(
@@ -170,4 +167,20 @@ export function deleteChatThread(id: string) {
   return apiFetch<ChatRead>(`/api/chat-threads/${encodeURIComponent(id)}`, {
     method: "DELETE",
   })
+}
+
+/**
+ * 发送一条对话消息：POST /api/v1/chat
+ * 请求体：{ thread_id, message }
+ * 响应：后端直接返回模型回复的纯字符串（不是信封），apiFetch 原样返回。
+ * 说明：后端当前用 agent.ainvoke 一次性返回完整回复（并未走 SSE 流式），
+ * 所以前端 await 到的是完整文本；若后续后端改为流式响应，只需替换本函数实现。
+ */
+export async function sendChatMessage(threadId: string, message: string) {
+  const data = await apiFetch<string | null>("/api/v1/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ thread_id: threadId, message }),
+  })
+  return typeof data === "string" ? data : ""
 }
