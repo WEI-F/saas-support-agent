@@ -15,3 +15,9 @@ class InvalidCredentialsException(BaseAppException):
     status_code: int = 401
     code: str = "Invalid_Credentials"
     message: str = "用户名或密码错误"
+
+class UserNotFoundException(BaseAppException):
+    status_code: int = 404
+    code: str = "User_Not_Found"
+    message = "用户不存在"
+

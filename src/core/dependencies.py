@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException,Request
 from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -47,3 +48,9 @@ def get_agent(request: Request) -> CompiledStateGraph:
     return request.app.state.agent
 
 AgentDps = Annotated[CompiledStateGraph, Depends(get_agent)]
+
+# checkpointer 依赖
+def get_checkpointer(request:Request)->BaseCheckpointSaver:
+    return request.app.state.checkpointer
+
+CheckpointerDps = Annotated[BaseCheckpointSaver, Depends(get_checkpointer)]

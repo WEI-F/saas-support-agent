@@ -1,13 +1,13 @@
 from datetime import timedelta
 from typing import Annotated, List
 
-from fastapi import APIRouter, Depends, status, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.security import OAuth2PasswordRequestForm
 
 from src.core import security
 from src.common.schemas.response import APIResponse
-from src.core.dependencies import SessionDps
-from src.modules.user.schemas import UserCreate, UserRead
+from src.core.dependencies import SessionDps, CurrentUserDps
+from src.modules.user.schemas import UserCreate, UserRead, UserUpdate
 from src.modules.user.services import UserService
 
 API_ROUTER = APIRouter(prefix="/api/user", tags=["users"])
@@ -44,3 +44,20 @@ async def get_all_users(
 ):
     users = await service.get_all_users(skip,limit)
     return {"data": users}
+
+@API_ROUTER.patch("/me",response_model=APIResponse[UserRead],description="用户信息更新")
+async def me(
+        service: UserServiceDps,
+        data:UserUpdate,
+        current_user:CurrentUserDps
+):
+    user = await service.update_user_info(current_user.id,data)
+    return APIResponse(code=200,message="更新成功",data=user)
+
+@API_ROUTER.get("/me",response_model=APIResponse[UserRead])
+async def get_me(
+        service: UserServiceDps,
+        current_user:CurrentUserDps,
+):
+    user = await service.get_user_info(current_user.id)
+    return {"data": user}

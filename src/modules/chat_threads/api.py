@@ -5,13 +5,13 @@ from uuid import UUID
 
 from src.common.schemas.response import APIResponse
 from src.modules.chat_threads.schemas import ChatThreadUpdate
-from src.core.dependencies import SessionDps, CurrentUserDps
+from src.core.dependencies import SessionDps, CurrentUserDps, CheckpointerDps
 from src.modules.chat_threads.schemas import ChatRead, ChatThreadCreate
 from src.modules.chat_threads.services import ChatThreadService
 
 
-def get_chat_thread_service(session:SessionDps) -> ChatThreadService:
-    return ChatThreadService(session)
+def get_chat_thread_service(session:SessionDps,checkpointer:CheckpointerDps) -> ChatThreadService:
+    return ChatThreadService(session,checkpointer)
 
 ChatThreadServiceDps = Annotated[ChatThreadService,Depends(get_chat_thread_service)]
 

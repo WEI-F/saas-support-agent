@@ -13,6 +13,7 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    allowedHosts: ['frp-end.com','wyflytosky.dpdns.org','.trycloudflare.com'],
     proxy: {
       // 开发环境：前端所有 /api 请求转发到本地 FastAPI 后端
       "/api": {

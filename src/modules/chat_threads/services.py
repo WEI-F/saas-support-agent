@@ -1,5 +1,6 @@
 from uuid import UUID
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.modules.chat_threads.exceptions import ChatThreadNotFound
@@ -9,9 +10,10 @@ from src.modules.chat_threads.repositories import ChatThreadRepository
 
 class ChatThreadService:
 
-    def __init__(self,session:AsyncSession):
+    def __init__(self,session:AsyncSession,checkpointer:BaseCheckpointSaver):
         self.session = session
         self.repo = ChatThreadRepository(session)
+        self.checkpointer = checkpointer
 
     async def add(self,user_id:UUID,title:str):
         chat_thread = ChatThreads(user_id=user_id,title=title)
@@ -41,5 +43,6 @@ class ChatThreadService:
         if chat_thread is None:
             raise ChatThreadNotFound()
         await self.session.delete(chat_thread)
+        await self.checkpointer.aprune([str(chat_thread_id)],strategy="delete")
         await self.session.commit()
         return chat_thread

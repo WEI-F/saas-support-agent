@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import EmailStr, Field
 
 from src.common.schemas.base_schema import BaseSchema
 
@@ -14,4 +14,8 @@ class UserRead(BaseSchema):
     id: UUID
     username: str
     email: EmailStr
+
+class UserUpdate(BaseSchema):
+    username: str|None = Field(default=None,max_length=64)
+    email: EmailStr|None = None
 
