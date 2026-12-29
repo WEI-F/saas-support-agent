@@ -1,5 +1,6 @@
 from uuid import UUID
 
+from fastapi.sse import ServerSentEvent
 from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph.state import CompiledStateGraph
@@ -33,9 +34,14 @@ class ChatService:
             }
         }
 
-        response = await self.agent.ainvoke(
+        stream = await self.agent.astream_events(
             input=_input,
-            config=config
+            config=config,
+            version="v3"
         )
 
-        return response["messages"][-1].content
+        async for message in stream.messages:
+            async for chunk in message.text:
+                yield ServerSentEvent(data=chunk,event="message",retry=3)
+
+        yield ServerSentEvent(data="END",event="done",retry=3)

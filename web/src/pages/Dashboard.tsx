@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Send,
+  Square,
   Trash2,
   UserRound,
 } from "lucide-react"
@@ -26,7 +27,7 @@ import {
   getChatThreads,
   hasToken,
   renameChatThread,
-  sendChatMessage,
+  streamChatMessage,
   type ChatRead,
 } from "@/lib/api"
 import { cn } from "@/lib/utils"
@@ -98,8 +99,14 @@ function loadMessageCache(): Record<string, ChatMessage[]> {
   }
 }
 
-/** 单条消息气泡 */
-function MessageBubble({ message }: { message: ChatMessage }) {
+/** 单条消息气泡；streaming 为 true 时在文末显示闪烁光标 */
+function MessageBubble({
+  message,
+  streaming = false,
+}: {
+  message: ChatMessage
+  streaming?: boolean
+}) {
   const isUser = message.role === "user"
   return (
     <motion.div
@@ -125,7 +132,15 @@ function MessageBubble({ message }: { message: ChatMessage }) {
             : "rounded-2xl rounded-tl-md border border-white/10 bg-white/[0.06] text-white/90",
         )}
       >
-        <p className="whitespace-pre-wrap break-words">{message.content}</p>
+        <p className="whitespace-pre-wrap break-words">
+          {message.content}
+          {streaming && (
+            <span
+              aria-hidden
+              className="ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-indigo-300"
+            />
+          )}
+        </p>
       </div>
     </motion.div>
   )
@@ -184,6 +199,11 @@ export default function Dashboard() {
   const deletedIdsRef = useRef<Set<string>>(new Set())
   // 正在等待回复的会话 id：同步防重入（避免连点发送 / 连按回车重复请求）
   const inFlightRef = useRef<Set<string>>(new Set())
+  // 每个会话当前的流式请求控制器：用于“停止生成”，以及删除会话 / 退出登录时中止请求
+  const controllersRef = useRef<Map<string, AbortController>>(new Map())
+  const scrollRef = useRef<HTMLDivElement>(null)
+  // 用户是否停留在消息列表底部（决定流式输出时是否自动跟随滚动）
+  const stickToBottomRef = useRef(true)
 
   const loadThreads = useCallback(async () => {
     setLoading(true)
@@ -230,16 +250,29 @@ export default function Dashboard() {
   // 记录当前选中的会话 id，供异步回调里判断用户是否还停留在该会话
   useEffect(() => {
     activeIdRef.current = activeId
+    stickToBottomRef.current = true
   }, [activeId])
 
-  // 消息缓存写入 localStorage（配额不足或被禁用时静默忽略）
+  // 消息缓存写入 localStorage（防抖，避免流式输出时每个分片都序列化一次；配额不足或被禁用时静默忽略）
   useEffect(() => {
-    try {
-      localStorage.setItem(CHAT_CACHE_KEY, JSON.stringify(messagesByThread))
-    } catch {
-      /* ignore */
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(CHAT_CACHE_KEY, JSON.stringify(messagesByThread))
+      } catch {
+        /* ignore */
+      }
+    }, 300)
+    return () => window.clearTimeout(timer)
   }, [messagesByThread])
+
+  // 组件卸载时中止所有仍在进行的流式请求
+  useEffect(() => {
+    const controllers = controllersRef.current
+    return () => {
+      controllers.forEach((controller) => controller.abort())
+      controllers.clear()
+    }
+  }, [])
 
   // 切换会话时清空输入并把焦点放回输入框
   useEffect(() => {
@@ -259,11 +292,18 @@ export default function Dashboard() {
   const activeMessages = activeId ? (messagesByThread[activeId] ?? []) : []
   const activePending = activeId ? Boolean(pendingByThread[activeId]) : false
   const activeChatError = activeId ? (chatErrorByThread[activeId] ?? null) : null
+  // 最后一条是助手消息且仍在生成中：展示光标 / 等待动画
+  const lastActiveMessage = activeMessages[activeMessages.length - 1]
+  const activeStreaming = activePending && lastActiveMessage?.role === "assistant"
+  const showTyping = activeStreaming && lastActiveMessage.content.length === 0
+  const lastContentLength = lastActiveMessage?.content.length ?? 0
 
-  // 新消息 / 等待回复时滚动到底部
+  // 新消息 / 流式增量 / 等待回复时滚动到底部（仅当用户本来就在底部附近时）
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" })
-  }, [activeId, activeMessages.length, activePending])
+    if (stickToBottomRef.current) {
+      bottomRef.current?.scrollIntoView({ block: "end" })
+    }
+  }, [activeId, activeMessages.length, activePending, lastContentLength])
 
   async function handleCreate() {
     if (creating) return
@@ -286,6 +326,9 @@ export default function Dashboard() {
   }
 
   function handleLogout() {
+    // 中止所有进行中的流式请求
+    controllersRef.current.forEach((controller) => controller.abort())
+    controllersRef.current.clear()
     clearToken()
     try {
       localStorage.removeItem(CHAT_CACHE_KEY)
@@ -304,11 +347,55 @@ export default function Dashboard() {
     })
   }
 
-  /** 发送消息到指定会话：乐观插入用户消息 → 调后端 → 追加助手回复；失败则撤回并还原输入 */
+  /** 更新某个会话中指定消息的内容 */
+  function updateMessageContent(
+    threadId: string,
+    messageId: string,
+    updater: (content: string) => string,
+  ) {
+    setMessagesByThread((prev) => {
+      const list = prev[threadId]
+      if (!list) return prev
+      let changed = false
+      const nextList = list.map((m) => {
+        if (m.id !== messageId) return m
+        const nextContent = updater(m.content)
+        if (nextContent === m.content) return m
+        changed = true
+        return { ...m, content: nextContent }
+      })
+      return changed ? { ...prev, [threadId]: nextList } : prev
+    })
+  }
+
+  /** 从某个会话中移除指定 id 的消息（用于发送失败 / 停止生成时回滚） */
+  function removeMessages(threadId: string, messageIds: string[]) {
+    const ids = new Set(messageIds)
+    setMessagesByThread((prev) => {
+      const list = prev[threadId]
+      if (!list) return prev
+      const remaining = list.filter((m) => !ids.has(m.id))
+      const next = { ...prev }
+      if (remaining.length > 0) next[threadId] = remaining
+      else delete next[threadId]
+      return next
+    })
+  }
+
+  /** 停止某个会话正在进行的流式生成（已生成的内容会保留） */
+  function stopStreaming(threadId: string) {
+    controllersRef.current.get(threadId)?.abort()
+  }
+
+  /**
+   * 发送消息：先乐观插入用户消息 + 空的助手占位消息，
+   * 再通过流式接口不断把增量文本拼到助手消息里。
+   */
   async function submitMessage(threadId: string, rawText: string) {
     const text = rawText.trim()
     if (!text || inFlightRef.current.has(threadId)) return
     inFlightRef.current.add(threadId)
+    stickToBottomRef.current = true
 
     clearThreadError(threadId)
     setInput("")
@@ -319,48 +406,74 @@ export default function Dashboard() {
       content: text,
       createdAt: new Date().toISOString(),
     }
+    const assistantMessage: ChatMessage = {
+      id: createMessageId(),
+      role: "assistant",
+      content: "",
+      createdAt: new Date().toISOString(),
+    }
     setMessagesByThread((prev) => ({
       ...prev,
-      [threadId]: [...(prev[threadId] ?? []), userMessage],
+      [threadId]: [...(prev[threadId] ?? []), userMessage, assistantMessage],
     }))
     setPendingByThread((prev) => ({ ...prev, [threadId]: true }))
 
+    const controller = new AbortController()
+    controllersRef.current.set(threadId, controller)
+
+    // 累计本次已收到的文本，用于判断是否收到过内容以及结束后的首尾去空白
+    let received = ""
+
     try {
-      const reply = await sendChatMessage(threadId, text)
+      await streamChatMessage(threadId, text, {
+        signal: controller.signal,
+        onDelta: (delta) => {
+          if (deletedIdsRef.current.has(threadId)) return
+          received += delta
+          updateMessageContent(threadId, assistantMessage.id, (content) => content + delta)
+        },
+      })
       if (deletedIdsRef.current.has(threadId)) return
-      const assistantMessage: ChatMessage = {
-        id: createMessageId(),
-        role: "assistant",
-        content: reply.trim() || "（助手返回了空回复，请重试）",
-        createdAt: new Date().toISOString(),
+
+      if (!received.trim()) {
+        updateMessageContent(threadId, assistantMessage.id, () => "（助手返回了空回复，请重试）")
+      } else if (received !== received.trim()) {
+        updateMessageContent(threadId, assistantMessage.id, () => received.trim())
       }
-      setMessagesByThread((prev) => ({
-        ...prev,
-        [threadId]: [...(prev[threadId] ?? []), assistantMessage],
-      }))
     } catch (err) {
+      if (deletedIdsRef.current.has(threadId)) return
+
+      // 用户主动停止：保留已生成的部分；如果还没生成任何内容，则把输入还给用户
+      if (controller.signal.aborted) {
+        if (!received.trim()) {
+          removeMessages(threadId, [userMessage.id, assistantMessage.id])
+          if (activeIdRef.current === threadId) {
+            setInput((current) => current || text)
+          }
+        }
+        return
+      }
+
       if (err instanceof ApiError && err.status === 401) {
         clearToken()
         navigate("/", { replace: true })
         return
       }
-      if (deletedIdsRef.current.has(threadId)) return
-      // 发送失败：撤回刚插入的用户消息，把内容放回输入框，方便直接重试
-      setMessagesByThread((prev) => {
-        const remaining = (prev[threadId] ?? []).filter((m) => m.id !== userMessage.id)
-        const next = { ...prev }
-        if (remaining.length > 0) next[threadId] = remaining
-        else delete next[threadId]
-        return next
-      })
-      setChatErrorByThread((prev) => ({
-        ...prev,
-        [threadId]: err instanceof Error ? err.message : "发送失败，请稍后重试",
-      }))
-      if (activeIdRef.current === threadId) {
-        setInput((current) => current || text)
+
+      const message = err instanceof Error ? err.message : "发送失败，请稍后重试"
+      setChatErrorByThread((prev) => ({ ...prev, [threadId]: message }))
+      if (!received.trim()) {
+        // 完全没收到回复：撤回用户消息和占位气泡，把内容放回输入框，方便直接重试
+        removeMessages(threadId, [userMessage.id, assistantMessage.id])
+        if (activeIdRef.current === threadId) {
+          setInput((current) => current || text)
+        }
       }
+      // 已收到部分回复时保留已显示内容，仅展示错误提示
     } finally {
+      if (controllersRef.current.get(threadId) === controller) {
+        controllersRef.current.delete(threadId)
+      }
       inFlightRef.current.delete(threadId)
       setPendingByThread((prev) => {
         if (!(threadId in prev)) return prev
@@ -443,7 +556,8 @@ export default function Dashboard() {
     setError(null)
     try {
       await deleteChatThread(t.id)
-      // 标记为已删除，并清掉该会话的前端消息缓存
+      // 中止该会话仍在进行的流式请求，并标记为已删除、清掉前端消息缓存
+      controllersRef.current.get(t.id)?.abort()
       deletedIdsRef.current.add(t.id)
       setMessagesByThread((prev) => {
         if (!(t.id in prev)) return prev
@@ -762,15 +876,32 @@ export default function Dashboard() {
               ) : (
                 /* 消息列表 */
                 <div
+                  ref={scrollRef}
                   role="log"
                   aria-live="polite"
+                  onScroll={(e) => {
+                    const el = e.currentTarget
+                    // 距离底部 80px 内视为“跟随底部”
+                    stickToBottomRef.current =
+                      el.scrollHeight - el.scrollTop - el.clientHeight < 80
+                  }}
                   className="min-h-0 flex-1 overflow-y-auto px-6 py-6"
                 >
                   <div className="mx-auto flex max-w-3xl flex-col gap-5">
-                    {activeMessages.map((message) => (
-                      <MessageBubble key={message.id} message={message} />
-                    ))}
-                    {activePending && <TypingBubble />}
+                    {activeMessages.map((message) => {
+                      const isStreaming =
+                        activeStreaming && message.id === lastActiveMessage?.id
+                      // 占位消息还没收到任何文本时，用下方的三点动画代替空气泡
+                      if (isStreaming && message.content.length === 0) return null
+                      return (
+                        <MessageBubble
+                          key={message.id}
+                          message={message}
+                          streaming={isStreaming}
+                        />
+                      )
+                    })}
+                    {showTyping && <TypingBubble />}
                     <div ref={bottomRef} />
                   </div>
                 </div>
@@ -803,24 +934,34 @@ export default function Dashboard() {
                       rows={1}
                       placeholder={
                         activePending
-                          ? "助手正在回复中…"
+                          ? "正在生成回复，可点击右侧按钮停止…"
                           : "输入消息，Enter 发送，Shift + Enter 换行"
                       }
                       className="max-h-40 min-h-6 flex-1 resize-none bg-transparent text-sm leading-6 text-white placeholder:text-white/30 outline-none"
                     />
-                    <Button
-                      size="icon"
-                      onClick={handleSend}
-                      disabled={activePending || !input.trim()}
-                      aria-label="发送"
-                      className="shrink-0 rounded-xl bg-gradient-to-r from-indigo-500 to-fuchsia-500 text-white shadow-lg shadow-indigo-500/25 hover:from-indigo-400 hover:to-fuchsia-400 disabled:opacity-40"
-                    >
-                      {activePending ? (
-                        <Loader2 className="animate-spin" />
-                      ) : (
+                    {activePending ? (
+                      <Button
+                        type="button"
+                        size="icon"
+                        onClick={() => activeId && stopStreaming(activeId)}
+                        aria-label="停止生成"
+                        title="停止生成"
+                        className="shrink-0 rounded-xl border border-white/10 bg-white/10 text-white hover:bg-white/20"
+                      >
+                        <Square className="size-3.5 fill-current" />
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="icon"
+                        onClick={handleSend}
+                        disabled={!input.trim()}
+                        aria-label="发送"
+                        className="shrink-0 rounded-xl bg-gradient-to-r from-indigo-500 to-fuchsia-500 text-white shadow-lg shadow-indigo-500/25 hover:from-indigo-400 hover:to-fuchsia-400 disabled:opacity-40"
+                      >
                         <Send className="size-4" />
-                      )}
-                    </Button>
+                      </Button>
+                    )}
                   </div>
                   <p className="mt-2 text-center text-xs text-white/30">
                     回复由 AI 生成，请注意甄别

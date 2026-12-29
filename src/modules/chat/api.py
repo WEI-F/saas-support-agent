@@ -19,5 +19,6 @@ async def chat(
         chatService: ChatServiceDps,
         current_user: CurrentUserDps
 ):
-    return await chatService.chat_stream(request,current_user.id)
+    async for response in chatService.chat_stream(request,current_user.id):
+        yield response
 

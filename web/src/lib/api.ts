@@ -169,18 +169,207 @@ export function deleteChatThread(id: string) {
   })
 }
 
+export interface ChatStreamOptions {
+  /** 每收到一段增量文本时回调 */
+  onDelta?: (delta: string) => void
+  /** 传入 AbortController.signal 可在生成中途停止 */
+  signal?: AbortSignal
+}
+
 /**
- * 发送一条对话消息：POST /api/v1/chat
- * 请求体：{ thread_id, message }
- * 响应：后端直接返回模型回复的纯字符串（不是信封），apiFetch 原样返回。
- * 说明：后端当前用 agent.ainvoke 一次性返回完整回复（并未走 SSE 流式），
- * 所以前端 await 到的是完整文本；若后续后端改为流式响应，只需替换本函数实现。
+ * 把 SSE 的 data 字段还原成文本。
+ * 后端通过 ServerSentEvent(data=chunk) 发送时，字符串会被 JSON 序列化（带引号，如 `"你好"`），
+ * 这里做 JSON.parse；若后端改用 raw_data 或纯文本则原样返回。
  */
-export async function sendChatMessage(threadId: string, message: string) {
-  const data = await apiFetch<string | null>("/api/v1/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ thread_id: threadId, message }),
+function decodeSseData(raw: string): string {
+  if (raw === "") return ""
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed === "string") return parsed
+  } catch {
+    return raw
+  }
+  return raw
+}
+
+/** 分发单个 SSE 事件：message 为正文增量，done 表示生成结束 */
+function handleSseEvent(event: string, rawData: string, onDelta?: (delta: string) => void) {
+  if (event === "done") return
+  if (event !== "" && event !== "message") return
+  const delta = decodeSseData(rawData)
+  if (delta) onDelta?.(delta)
+}
+
+async function readSseStream(
+  body: ReadableStream<Uint8Array>,
+  onDelta?: (delta: string) => void,
+): Promise<void> {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ""
+  let eventName = ""
+  let dataLines: string[] = []
+
+  const dispatch = () => {
+    if (dataLines.length > 0) {
+      handleSseEvent(eventName, dataLines.join("\n"), onDelta)
+    }
+    eventName = ""
+    dataLines = []
+  }
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let newlineIndex = buffer.indexOf("\n")
+      while (newlineIndex >= 0) {
+        const line = buffer.slice(0, newlineIndex).replace(/\r$/, "")
+        buffer = buffer.slice(newlineIndex + 1)
+        if (line === "") {
+          // 空行代表一个事件结束
+          dispatch()
+        } else if (!line.startsWith(":")) {
+          // 注释行（心跳）直接忽略
+          const colon = line.indexOf(":")
+          const field = colon === -1 ? line : line.slice(0, colon)
+          let fieldValue = colon === -1 ? "" : line.slice(colon + 1)
+          if (fieldValue.startsWith(" ")) fieldValue = fieldValue.slice(1)
+          if (field === "event") eventName = fieldValue
+          else if (field === "data") dataLines.push(fieldValue)
+        }
+        newlineIndex = buffer.indexOf("\n")
+      }
+    }
+    // 处理流结束时残留的最后一行（正常情况下后端会以空行结尾）
+    buffer += decoder.decode()
+    const tail = buffer.replace(/\r$/, "")
+    if (tail.startsWith("data:")) {
+      dataLines.push(tail.slice(5).replace(/^ /, ""))
+    }
+    dispatch()
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+/** 解析一行 JSONL：当前 FastAPI 生成器默认返回 application/jsonl，每行是一个 ServerSentEvent 对象 */
+function handleJsonlLine(line: string, onDelta?: (delta: string) => void) {
+  const trimmed = line.trim()
+  if (!trimmed) return
+  let item: unknown
+  try {
+    item = JSON.parse(trimmed)
+  } catch {
+    return
+  }
+  // 兼容直接按行输出的 JSON 字符串
+  if (typeof item === "string") {
+    if (item) onDelta?.(item)
+    return
+  }
+  if (!item || typeof item !== "object") return
+  const record = item as Record<string, unknown>
+  const event = typeof record.event === "string" ? record.event : "message"
+  if (event === "done") return
+  if (event !== "message" && event !== "") return
+  const data = record.data
+  if (typeof data === "string") {
+    if (data) onDelta?.(data)
+  } else if (data !== null && data !== undefined) {
+    onDelta?.(typeof data === "object" ? JSON.stringify(data) : String(data))
+  }
+}
+
+async function readJsonlStream(
+  body: ReadableStream<Uint8Array>,
+  onDelta?: (delta: string) => void,
+): Promise<void> {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ""
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let newlineIndex = buffer.indexOf("\n")
+      while (newlineIndex >= 0) {
+        handleJsonlLine(buffer.slice(0, newlineIndex), onDelta)
+        buffer = buffer.slice(newlineIndex + 1)
+        newlineIndex = buffer.indexOf("\n")
+      }
+    }
+    buffer += decoder.decode()
+    if (buffer.trim()) handleJsonlLine(buffer, onDelta)
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+/**
+ * 流式发送一条对话消息：POST /api/v1/chat
+ * 请求体：{ thread_id, message }
+ *
+ * 后端有两种流式输出格式，这里都兼容：
+ * 1. `text/event-stream`（标准 SSE，FastAPI 指定 response_class=EventSourceResponse 时）：
+ *    事件 message 的 data 是 JSON 序列化的文本增量，done 表示结束。
+ * 2. `application/jsonl`（FastAPI 生成器端点的默认行为）：
+ *    每行一个 JSON 对象 { data, event, ... }，event=message 为文本增量，event=done 结束。
+ * 另外兼容旧版非流式整包 JSON 响应（application/json 字符串）。
+ *
+ * 用户主动停止时 fetch/reader 会抛出 AbortError，调用方通过 signal.aborted 判断即可。
+ */
+export async function streamChatMessage(
+  threadId: string,
+  message: string,
+  { onDelta, signal }: ChatStreamOptions = {},
+): Promise<void> {
+  const headers = new Headers({
+    "Content-Type": "application/json",
+    Accept: "text/event-stream, application/jsonl, application/json",
   })
-  return typeof data === "string" ? data : ""
+  const saved = localStorage.getItem(TOKEN_KEY)
+  if (saved) headers.set("Authorization", `Bearer ${saved}`)
+
+  let res: Response
+  try {
+    res = await fetch("/api/v1/chat", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ thread_id: threadId, message }),
+      signal,
+    })
+  } catch (err) {
+    if ((err instanceof DOMException && err.name === "AbortError") || signal?.aborted) {
+      throw err
+    }
+    throw new ApiError("无法连接服务器，请确认后端已启动", 0)
+  }
+
+  if (!res.ok) {
+    const data: unknown = await res.json().catch(() => null)
+    throw new ApiError(errorMessage(data), res.status)
+  }
+
+  const contentType = (res.headers.get("content-type") ?? "").toLowerCase()
+
+  // 兼容旧版：非流式整包 JSON（返回一个字符串）
+  if (contentType.includes("application/json") && !contentType.includes("jsonl")) {
+    const data: unknown = await res.json().catch(() => null)
+    if (typeof data === "string" && data) onDelta?.(data)
+    return
+  }
+
+  if (!res.body) {
+    throw new ApiError("当前浏览器不支持流式响应", 0)
+  }
+
+  if (contentType.includes("text/event-stream")) {
+    await readSseStream(res.body, onDelta)
+  } else {
+    await readJsonlStream(res.body, onDelta)
+  }
 }

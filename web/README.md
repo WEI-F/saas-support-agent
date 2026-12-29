@@ -49,9 +49,13 @@ web/
 | `POST /api/chat-threads` | 新建会话 |
 | `PATCH /api/chat-threads/{id}` | 重命名会话 |
 | `DELETE /api/chat-threads/{id}` | 删除会话 |
-| `POST /api/v1/chat` | 发送消息 `{ thread_id, message }`，返回助手回复文本（当前为一次性返回，非流式） |
+| `POST /api/v1/chat` | 发送消息 `{ thread_id, message }`，**流式**返回助手回复增量：`message` 事件为文本片段，`done` 事件表示结束；兼容 SSE 与 JSONL 两种格式 |
 
 > 后端目前**没有配置 CORS**，所以不要直接跨域调 8000 端口；开发时走 Vite 代理即可。
 >
 > 后端暂未提供消息历史查询接口，前端会把每个会话的消息缓存在 `localStorage`（key: `saas_chat_messages_v1`），
 > 刷新页面后仍能展示；退出登录或删除会话时会清理对应缓存。
+>
+> 流式输出说明：后端使用 FastAPI 的 `ServerSentEvent` 生成器。若路由指定 `response_class=EventSourceResponse`
+> 则返回标准 SSE（`text/event-stream`）；当前未指定时 FastAPI 默认返回 JSONL（`application/jsonl`，每行一个事件对象）。
+> 前端 `streamChatMessage()` 两种格式都已兼容，并支持通过 `AbortController` 停止生成。
