@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useRef, useState } from "react"
 import type { KeyboardEvent } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { useNavigate } from "react-router-dom"
@@ -19,6 +19,7 @@ import {
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { MarkdownContent } from "@/components/markdown-content"
 import { ProfileDialog } from "@/components/profile-dialog"
 import {
   ApiError,
@@ -71,8 +72,8 @@ function createMessageId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
-/** 单条消息气泡；streaming 为 true 时在文末显示闪烁光标 */
-function MessageBubble({
+/** 单条消息气泡；助手消息按 Markdown 渲染，streaming 为 true 时在文末显示闪烁光标 */
+const MessageBubble = memo(function MessageBubble({
   message,
   streaming = false,
 }: {
@@ -98,25 +99,21 @@ function MessageBubble({
       )}
       <div
         className={cn(
-          "max-w-[80%] px-4 py-2.5 text-sm leading-relaxed",
+          "min-w-0 max-w-[80%] px-4 py-2.5 text-sm leading-relaxed",
           isUser
             ? "rounded-2xl rounded-tr-md bg-gradient-to-br from-indigo-500 to-fuchsia-500 text-white shadow-lg shadow-indigo-500/20"
             : "rounded-2xl rounded-tl-md border border-white/10 bg-white/[0.06] text-white/90",
         )}
       >
-        <p className="whitespace-pre-wrap break-words">
-          {message.content}
-          {streaming && (
-            <span
-              aria-hidden
-              className="ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-indigo-300"
-            />
-          )}
-        </p>
+        {isUser ? (
+          <p className="whitespace-pre-wrap break-words">{message.content}</p>
+        ) : (
+          <MarkdownContent content={message.content} streaming={streaming} />
+        )}
       </div>
     </motion.div>
   )
-}
+})
 
 /** 助手思考中的三点动画 */
 function TypingBubble() {
@@ -1079,7 +1076,7 @@ export default function Dashboard() {
                       disabled={historyBlocked}
                       rows={1}
                       placeholder={composerPlaceholder}
-                      className="max-h-40 min-h-6 flex-1 resize-none bg-transparent text-sm leading-6 text-white placeholder:text-white/30 outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                      className="max-h-40 min-h-9 flex-1 resize-none bg-transparent py-1.5 text-sm leading-6 text-white placeholder:text-white/30 outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     />
                     {activePending ? (
                       <Button

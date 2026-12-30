@@ -28,13 +28,14 @@ web/
 ├── src/
 │   ├── components/
 │   │   ├── ui/              # shadcn 组件（button/input/card/label/badge）
+│   │   ├── markdown-content.tsx    # 助手消息 Markdown 渲染（GFM、代码高亮、代码块复制）
 │   │   └── profile-dialog.tsx   # 当前用户信息查看/修改弹窗（接 /api/user/me）
 │   ├── lib/
 │   │   ├── api.ts           # 统一请求封装：自动带 Bearer Token、错误信息提取、流式对话解析
 │   │   └── utils.ts         # cn() 类名合并
 │   ├── pages/
 │   │   ├── Login.tsx        # 暗黑玻璃拟态登录/注册页（接 /api/user/login、/register）
-│   │   └── Dashboard.tsx    # 会话管理 + 历史消息加载 + 流式对话
+│   │   └── Dashboard.tsx    # 会话管理 + 历史消息加载 + 流式对话 + Markdown 渲染
 │   ├── App.tsx              # 路由
 │   └── main.tsx
 └── vite.config.ts           # @ 别名 + /api 代理
@@ -64,3 +65,7 @@ web/
 > 流式输出说明：后端使用 FastAPI 的 `ServerSentEvent` 生成器。若路由指定 `response_class=EventSourceResponse`
 > 则返回标准 SSE（`text/event-stream`）；未指定时 FastAPI 默认返回 JSONL（`application/jsonl`，每行一个事件对象）。
 > 前端 `streamChatMessage()` 两种格式都已兼容，并支持通过 `AbortController` 停止生成。
+>
+> Markdown 渲染说明：助手消息使用 `react-markdown` + `remark-gfm` + `remark-breaks` 渲染，支持标题、列表、表格、
+> 任务列表、引用、链接、行内代码与代码块高亮（`rehype-highlight` + `highlight.js`），代码块带复制按钮；
+> 流式输出过程中会实时解析 Markdown，并在文末显示闪烁光标。原始 HTML 默认转义不执行，避免 XSS。
