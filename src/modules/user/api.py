@@ -12,9 +12,9 @@ from src.modules.user.services import UserService
 
 API_ROUTER = APIRouter(prefix="/api/user", tags=["users"])
 
+# service 依赖
 def get_user_service(session:SessionDps) -> UserService:
     return UserService(session)
-
 UserServiceDps = Annotated[UserService, Depends(get_user_service)]
 
 @API_ROUTER.post("/register", response_model=APIResponse[UserRead])

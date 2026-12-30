@@ -25,6 +25,21 @@ export interface ChatRead {
   updated_at: string
 }
 
+export interface ChatHistoryMessage {
+  role: "user" | "assistant"
+  content: string
+}
+
+export interface ChatHistoryResponse {
+  thread_id: string
+  messages: ChatHistoryMessage[]
+}
+
+export interface UserUpdate {
+  username?: string
+  email?: string
+}
+
 export interface LoginResponse {
   access_token: string
   token_type: string
@@ -129,6 +144,23 @@ export function register(username: string, password: string, email: string) {
   )
 }
 
+/** 获取当前登录用户信息：GET /api/user/me（信封） */
+export function getMe() {
+  return apiFetch<UserRead>("/api/user/me")
+}
+
+/**
+ * 修改当前登录用户信息：PATCH /api/user/me（信封）
+ * 只传需要修改的字段（username / email），返回更新后的用户信息。
+ */
+export function updateMe(data: UserUpdate) {
+  return apiFetch<UserRead>("/api/user/me", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  })
+}
+
 /** 获取当前用户的会话列表（信封响应，apiFetch 已自动拆出 data） */
 export function getChatThreads() {
   return apiFetch<ChatRead[]>("/api/chat-threads")
@@ -167,6 +199,16 @@ export function deleteChatThread(id: string) {
   return apiFetch<ChatRead>(`/api/chat-threads/${encodeURIComponent(id)}`, {
     method: "DELETE",
   })
+}
+
+/**
+ * 获取某个会话的历史消息：GET /api/chat-threads/{id}/messages
+ * 返回 { thread_id, messages: [{ role: "user" | "assistant", content }] }（信封已拆出）。
+ */
+export function getChatHistory(threadId: string) {
+  return apiFetch<ChatHistoryResponse>(
+    `/api/chat-threads/${encodeURIComponent(threadId)}/messages`,
+  )
 }
 
 export interface ChatStreamOptions {

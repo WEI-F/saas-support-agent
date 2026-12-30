@@ -1,5 +1,6 @@
 
 from datetime import datetime
+from typing import Literal, List
 from uuid import UUID
 
 from pydantic import Field
@@ -17,3 +18,14 @@ class ChatRead(BaseSchema):
 
 class ChatThreadUpdate(BaseSchema):
     title: str = Field(min_length=1,max_length=200,description="新标题")
+
+
+class ChatMessageResponse(BaseSchema):
+    """历史消息"""
+    role: Literal["user","assistant"]
+    content: str
+
+class ChatHistoryResponse(BaseSchema):
+    """会话历史"""
+    thread_id: UUID
+    messages: List[ChatMessageResponse]

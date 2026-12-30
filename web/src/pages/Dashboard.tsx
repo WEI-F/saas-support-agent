@@ -19,16 +19,20 @@ import {
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { ProfileDialog } from "@/components/profile-dialog"
 import {
   ApiError,
   clearToken,
   createChatThread,
   deleteChatThread,
+  getChatHistory,
   getChatThreads,
+  getMe,
   hasToken,
   renameChatThread,
   streamChatMessage,
   type ChatRead,
+  type UserRead,
 } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
@@ -53,9 +57,6 @@ interface ChatMessage {
   createdAt: string
 }
 
-/** 后端暂无“消息历史”接口，前端先把每个会话的消息缓存在 localStorage，刷新后仍可展示 */
-const CHAT_CACHE_KEY = "saas_chat_messages_v1"
-
 /** 空会话时展示的快捷提问（点击后填入输入框，可再编辑） */
 const QUICK_PROMPTS = [
   "帮我介绍一下你能做什么",
@@ -68,35 +69,6 @@ function createMessageId(): string {
     return crypto.randomUUID()
   }
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
-}
-
-function isChatMessage(value: unknown): value is ChatMessage {
-  if (!value || typeof value !== "object") return false
-  const m = value as Record<string, unknown>
-  return (
-    typeof m.id === "string" &&
-    (m.role === "user" || m.role === "assistant") &&
-    typeof m.content === "string" &&
-    typeof m.createdAt === "string"
-  )
-}
-
-function loadMessageCache(): Record<string, ChatMessage[]> {
-  try {
-    const raw = localStorage.getItem(CHAT_CACHE_KEY)
-    if (!raw) return {}
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
-    const result: Record<string, ChatMessage[]> = {}
-    for (const [threadId, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!Array.isArray(value)) continue
-      const messages = value.filter(isChatMessage)
-      if (messages.length > 0) result[threadId] = messages
-    }
-    return result
-  } catch {
-    return {}
-  }
 }
 
 /** 单条消息气泡；streaming 为 true 时在文末显示闪烁光标 */
@@ -187,11 +159,16 @@ export default function Dashboard() {
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   // 对话相关：messagesByThread 按会话 id 存消息；pendingByThread 标记"等待助手回复中"
-  const [messagesByThread, setMessagesByThread] =
-    useState<Record<string, ChatMessage[]>>(loadMessageCache)
+  const [messagesByThread, setMessagesByThread] = useState<Record<string, ChatMessage[]>>({})
   const [pendingByThread, setPendingByThread] = useState<Record<string, boolean>>({})
   const [input, setInput] = useState("")
   const [chatErrorByThread, setChatErrorByThread] = useState<Record<string, string>>({})
+  // 会话历史加载状态（按会话 id）
+  const [historyLoadingByThread, setHistoryLoadingByThread] = useState<Record<string, boolean>>({})
+  const [historyErrorByThread, setHistoryErrorByThread] = useState<Record<string, string>>({})
+  // 当前登录用户信息（侧栏展示用户名 + 账户信息弹窗）
+  const [me, setMe] = useState<UserRead | null>(null)
+  const [profileOpen, setProfileOpen] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const activeIdRef = useRef<string | null>(null)
@@ -199,6 +176,9 @@ export default function Dashboard() {
   const deletedIdsRef = useRef<Set<string>>(new Set())
   // 正在等待回复的会话 id：同步防重入（避免连点发送 / 连按回车重复请求）
   const inFlightRef = useRef<Set<string>>(new Set())
+  // 已从后端拉取过历史消息的会话 / 正在拉取历史的会话（避免重复请求）
+  const historyLoadedRef = useRef<Set<string>>(new Set())
+  const historyLoadingRef = useRef<Set<string>>(new Set())
   // 每个会话当前的流式请求控制器：用于“停止生成”，以及删除会话 / 退出登录时中止请求
   const controllersRef = useRef<Map<string, AbortController>>(new Map())
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -210,10 +190,10 @@ export default function Dashboard() {
     setError(null)
     try {
       const list = await getChatThreads()
+      const validIds = new Set(list.map((t) => t.id))
       setThreads(list)
-      // 清理本地缓存里已被其他端删除的会话消息
+      // 清理已被其他端删除的会话对应的前端状态
       setMessagesByThread((prev) => {
-        const validIds = new Set(list.map((t) => t.id))
         let changed = false
         const next: Record<string, ChatMessage[]> = {}
         for (const [id, messages] of Object.entries(prev)) {
@@ -221,6 +201,9 @@ export default function Dashboard() {
           else changed = true
         }
         return changed ? next : prev
+      })
+      historyLoadedRef.current.forEach((id) => {
+        if (!validIds.has(id)) historyLoadedRef.current.delete(id)
       })
       // 刷新后保持选中项；若已不存在或未选中，自动选第一条
       setActiveId((prev) => {
@@ -244,8 +227,34 @@ export default function Dashboard() {
       navigate("/", { replace: true })
       return
     }
+    // 历史消息现在从后端拉取，清掉旧版本遗留的本地缓存
+    try {
+      localStorage.removeItem("saas_chat_messages_v1")
+    } catch {
+      /* ignore */
+    }
     void loadThreads()
   }, [navigate, loadThreads])
+
+  // 获取当前登录用户信息（用于侧栏展示用户名与账户信息弹窗）
+  useEffect(() => {
+    if (!hasToken()) return
+    let cancelled = false
+    getMe()
+      .then((user) => {
+        if (!cancelled) setMe(user)
+      })
+      .catch((err) => {
+        if (cancelled) return
+        if (err instanceof ApiError && err.status === 401) {
+          clearToken()
+          navigate("/", { replace: true })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [navigate])
 
   // 记录当前选中的会话 id，供异步回调里判断用户是否还停留在该会话
   useEffect(() => {
@@ -253,17 +262,11 @@ export default function Dashboard() {
     stickToBottomRef.current = true
   }, [activeId])
 
-  // 消息缓存写入 localStorage（防抖，避免流式输出时每个分片都序列化一次；配额不足或被禁用时静默忽略）
+  // 切换会话时按需拉取该会话的历史消息
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      try {
-        localStorage.setItem(CHAT_CACHE_KEY, JSON.stringify(messagesByThread))
-      } catch {
-        /* ignore */
-      }
-    }, 300)
-    return () => window.clearTimeout(timer)
-  }, [messagesByThread])
+    if (!activeId) return
+    void loadThreadHistory(activeId)
+  }, [activeId])
 
   // 组件卸载时中止所有仍在进行的流式请求
   useEffect(() => {
@@ -292,11 +295,28 @@ export default function Dashboard() {
   const activeMessages = activeId ? (messagesByThread[activeId] ?? []) : []
   const activePending = activeId ? Boolean(pendingByThread[activeId]) : false
   const activeChatError = activeId ? (chatErrorByThread[activeId] ?? null) : null
+  const activeHistoryLoading = activeId
+    ? Boolean(historyLoadingByThread[activeId])
+    : false
+  const activeHistoryError = activeId ? (historyErrorByThread[activeId] ?? null) : null
+  // 历史还没加载完 / 加载失败且没有内容时，暂不允许发送消息
+  const historyBlocked =
+    activeHistoryLoading || (Boolean(activeHistoryError) && activeMessages.length === 0)
+  // 输入区上方的错误提示：发送错误优先，其次是刷新历史时的错误（已有消息时）
+  const visibleChatError =
+    activeChatError ?? (activeMessages.length > 0 ? activeHistoryError : null)
   // 最后一条是助手消息且仍在生成中：展示光标 / 等待动画
   const lastActiveMessage = activeMessages[activeMessages.length - 1]
   const activeStreaming = activePending && lastActiveMessage?.role === "assistant"
   const showTyping = activeStreaming && lastActiveMessage.content.length === 0
   const lastContentLength = lastActiveMessage?.content.length ?? 0
+  const composerPlaceholder = activeHistoryLoading
+    ? "正在加载会话历史…"
+    : activeHistoryError && activeMessages.length === 0
+      ? "会话历史加载失败，请重新加载后再发送"
+      : activePending
+        ? "正在生成回复，可点击右侧按钮停止…"
+        : "输入消息，Enter 发送，Shift + Enter 换行"
 
   // 新消息 / 流式增量 / 等待回复时滚动到底部（仅当用户本来就在底部附近时）
   useEffect(() => {
@@ -305,12 +325,75 @@ export default function Dashboard() {
     }
   }, [activeId, activeMessages.length, activePending, lastContentLength])
 
+  /** 拉取某个会话的历史消息（默认每个会话只拉一次；force 用于手动刷新 / 重试） */
+  async function loadThreadHistory(threadId: string, force = false) {
+    if (inFlightRef.current.has(threadId)) return
+    if (!force && historyLoadedRef.current.has(threadId)) return
+    if (historyLoadingRef.current.has(threadId)) return
+
+    historyLoadingRef.current.add(threadId)
+    setHistoryLoadingByThread((prev) => ({ ...prev, [threadId]: true }))
+    setHistoryErrorByThread((prev) => {
+      if (!(threadId in prev)) return prev
+      const next = { ...prev }
+      delete next[threadId]
+      return next
+    })
+
+    try {
+      const history = await getChatHistory(threadId)
+      if (deletedIdsRef.current.has(threadId)) return
+      // 拉取期间如果已经开始发送新消息，则以本地最新状态为准，避免覆盖正在生成的内容
+      if (inFlightRef.current.has(threadId)) return
+
+      historyLoadedRef.current.add(threadId)
+      const serverMessages: ChatMessage[] = history.messages.map((msg) => ({
+        id: createMessageId(),
+        role: msg.role,
+        content: msg.content,
+        createdAt: new Date().toISOString(),
+      }))
+      setMessagesByThread((prev) => ({ ...prev, [threadId]: serverMessages }))
+    } catch (err) {
+      if (deletedIdsRef.current.has(threadId)) return
+      if (err instanceof ApiError && err.status === 401) {
+        clearToken()
+        navigate("/", { replace: true })
+        return
+      }
+      setHistoryErrorByThread((prev) => ({
+        ...prev,
+        [threadId]: err instanceof Error ? err.message : "加载会话历史失败",
+      }))
+    } finally {
+      historyLoadingRef.current.delete(threadId)
+      setHistoryLoadingByThread((prev) => {
+        if (!(threadId in prev)) return prev
+        const next = { ...prev }
+        delete next[threadId]
+        return next
+      })
+    }
+  }
+
+  /** 刷新会话列表，并同时刷新当前会话的历史消息 */
+  async function handleRefresh() {
+    await loadThreads()
+    const current = activeIdRef.current
+    if (current && !inFlightRef.current.has(current)) {
+      void loadThreadHistory(current, true)
+    }
+  }
+
   async function handleCreate() {
     if (creating) return
     setCreating(true)
     setError(null)
     try {
       const thread = await createChatThread("新会话")
+      // 新会话没有历史消息，直接标记为已加载，避免多一次空请求和加载闪烁
+      historyLoadedRef.current.add(thread.id)
+      setMessagesByThread((prev) => ({ ...prev, [thread.id]: [] }))
       setThreads((prev) => [thread, ...prev])
       setActiveId(thread.id)
     } catch (err) {
@@ -330,11 +413,6 @@ export default function Dashboard() {
     controllersRef.current.forEach((controller) => controller.abort())
     controllersRef.current.clear()
     clearToken()
-    try {
-      localStorage.removeItem(CHAT_CACHE_KEY)
-    } catch {
-      /* ignore */
-    }
     navigate("/", { replace: true })
   }
 
@@ -345,6 +423,20 @@ export default function Dashboard() {
       delete next[threadId]
       return next
     })
+  }
+
+  function clearHistoryError(threadId: string) {
+    setHistoryErrorByThread((prev) => {
+      if (!(threadId in prev)) return prev
+      const next = { ...prev }
+      delete next[threadId]
+      return next
+    })
+  }
+
+  function dismissVisibleError(threadId: string) {
+    clearThreadError(threadId)
+    clearHistoryError(threadId)
   }
 
   /** 更新某个会话中指定消息的内容 */
@@ -393,7 +485,9 @@ export default function Dashboard() {
    */
   async function submitMessage(threadId: string, rawText: string) {
     const text = rawText.trim()
-    if (!text || inFlightRef.current.has(threadId)) return
+    if (!text || inFlightRef.current.has(threadId) || historyLoadingRef.current.has(threadId)) {
+      return
+    }
     inFlightRef.current.add(threadId)
     stickToBottomRef.current = true
 
@@ -485,7 +579,7 @@ export default function Dashboard() {
   }
 
   function handleSend() {
-    if (!activeId || activePending) return
+    if (!activeId || activePending || historyBlocked) return
     void submitMessage(activeId, input)
   }
 
@@ -556,16 +650,25 @@ export default function Dashboard() {
     setError(null)
     try {
       await deleteChatThread(t.id)
-      // 中止该会话仍在进行的流式请求，并标记为已删除、清掉前端消息缓存
+      // 中止该会话仍在进行的流式请求，并标记为已删除、清掉该会话的前端状态
       controllersRef.current.get(t.id)?.abort()
       deletedIdsRef.current.add(t.id)
+      historyLoadedRef.current.delete(t.id)
+      historyLoadingRef.current.delete(t.id)
       setMessagesByThread((prev) => {
         if (!(t.id in prev)) return prev
         const next = { ...prev }
         delete next[t.id]
         return next
       })
+      setHistoryLoadingByThread((prev) => {
+        if (!(t.id in prev)) return prev
+        const next = { ...prev }
+        delete next[t.id]
+        return next
+      })
       clearThreadError(t.id)
+      clearHistoryError(t.id)
       // 从列表移除；若删的是当前选中项，自动选中剩余第一条
       const next = threads.filter((x) => x.id !== t.id)
       setThreads(next)
@@ -601,12 +704,23 @@ export default function Dashboard() {
           <div className="flex size-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-fuchsia-500 shadow-lg shadow-indigo-500/30">
             <Bot className="size-5 text-white" />
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <h1 className="truncate text-base font-semibold text-white">
               SaaS 支持代理
             </h1>
-            <p className="text-xs text-white/40">{threads.length} 个会话</p>
+            <p className="truncate text-xs text-white/40">
+              {me ? `${me.username} · ${threads.length} 个会话` : `${threads.length} 个会话`}
+            </p>
           </div>
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            title="账户信息"
+            aria-label="账户信息"
+            className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-white/60 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <UserRound className="size-4" />
+          </button>
         </header>
 
         {/* 新建会话 */}
@@ -789,7 +903,7 @@ export default function Dashboard() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => void loadThreads()}
+            onClick={() => void handleRefresh()}
             disabled={loading}
             className="border-white/10 bg-white/5 text-white/80 hover:bg-white/10 hover:text-white"
           >
@@ -820,7 +934,7 @@ export default function Dashboard() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void loadThreads()}
+              onClick={() => void handleRefresh()}
               className="shrink-0 border-red-500/30 text-red-300 hover:bg-red-500/10"
             >
               重试
@@ -846,7 +960,38 @@ export default function Dashboard() {
 
             {/* 聊天区 */}
             <div className="flex min-h-0 flex-1 flex-col">
-              {activeMessages.length === 0 && !activePending ? (
+              {activeHistoryLoading && activeMessages.length === 0 ? (
+                /* 首次进入会话：正在加载历史消息 */
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
+                  <Loader2 className="size-6 animate-spin text-indigo-300" />
+                  <p className="text-sm text-white/40">正在加载会话历史…</p>
+                </div>
+              ) : activeHistoryError && activeMessages.length === 0 ? (
+                /* 历史加载失败且没有可展示的消息：给出重试入口 */
+                <div className="flex flex-1 flex-col items-center justify-center gap-4 px-8 text-center">
+                  <div className="flex size-14 items-center justify-center rounded-2xl border border-red-500/20 bg-red-500/10">
+                    <AlertCircle className="size-7 text-red-300" />
+                  </div>
+                  <div>
+                    <p className="text-base font-medium text-white">
+                      会话历史加载失败
+                    </p>
+                    <p className="mt-1 max-w-sm text-sm text-white/40">
+                      {activeHistoryError}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => activeId && void loadThreadHistory(activeId, true)}
+                    className="border-white/10 bg-white/5 text-white/80 hover:bg-white/10 hover:text-white"
+                  >
+                    <RefreshCw className="size-3.5" />
+                    重新加载
+                  </Button>
+                </div>
+              ) : activeMessages.length === 0 && !activePending ? (
                 /* 空会话：欢迎语 + 快捷提问 */
                 <div className="flex flex-1 flex-col items-center justify-center gap-4 px-8 text-center">
                   <div className="flex size-16 items-center justify-center rounded-2xl border border-white/10 bg-gradient-to-br from-indigo-500/20 to-fuchsia-500/20">
@@ -910,15 +1055,15 @@ export default function Dashboard() {
               {/* 输入区 */}
               <div className="border-t border-white/10 bg-black/20 px-6 py-4 backdrop-blur">
                 <div className="mx-auto max-w-3xl">
-                  {activeChatError && (
+                  {visibleChatError && (
                     <div className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-300">
                       <span className="flex min-w-0 items-center gap-2">
                         <AlertCircle className="size-4 shrink-0" />
-                        <span className="truncate">{activeChatError}</span>
+                        <span className="truncate">{visibleChatError}</span>
                       </span>
                       <button
                         type="button"
-                        onClick={() => activeId && clearThreadError(activeId)}
+                        onClick={() => activeId && dismissVisibleError(activeId)}
                         className="shrink-0 text-xs text-red-200/70 transition-colors hover:text-red-100"
                       >
                         关闭
@@ -931,13 +1076,10 @@ export default function Dashboard() {
                       value={input}
                       onChange={(e) => setInput(e.target.value)}
                       onKeyDown={handleComposerKeyDown}
+                      disabled={historyBlocked}
                       rows={1}
-                      placeholder={
-                        activePending
-                          ? "正在生成回复，可点击右侧按钮停止…"
-                          : "输入消息，Enter 发送，Shift + Enter 换行"
-                      }
-                      className="max-h-40 min-h-6 flex-1 resize-none bg-transparent text-sm leading-6 text-white placeholder:text-white/30 outline-none"
+                      placeholder={composerPlaceholder}
+                      className="max-h-40 min-h-6 flex-1 resize-none bg-transparent text-sm leading-6 text-white placeholder:text-white/30 outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     />
                     {activePending ? (
                       <Button
@@ -955,7 +1097,7 @@ export default function Dashboard() {
                         type="button"
                         size="icon"
                         onClick={handleSend}
-                        disabled={!input.trim()}
+                        disabled={!input.trim() || historyBlocked}
                         aria-label="发送"
                         className="shrink-0 rounded-xl bg-gradient-to-r from-indigo-500 to-fuchsia-500 text-white shadow-lg shadow-indigo-500/25 hover:from-indigo-400 hover:to-fuchsia-400 disabled:opacity-40"
                       >
@@ -994,6 +1136,13 @@ export default function Dashboard() {
           )
         )}
       </main>
+
+      <ProfileDialog
+        open={profileOpen}
+        initialUser={me}
+        onClose={() => setProfileOpen(false)}
+        onUpdated={(user) => setMe(user)}
+      />
     </div>
   )
 }
