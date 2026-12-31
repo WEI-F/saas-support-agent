@@ -169,16 +169,16 @@ export function ProfileDialog({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 12, scale: 0.98 }}
             transition={{ duration: 0.18 }}
-            className="relative w-full max-w-md overflow-hidden rounded-2xl border border-white/10 bg-slate-900/95 shadow-2xl shadow-black/50"
+            className="relative max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/10 bg-slate-900/95 shadow-2xl shadow-black/50"
           >
             {/* 顶部光斑 */}
             <div
               aria-hidden
-              className="pointer-events-none absolute -top-24 right-0 size-48 rounded-full bg-indigo-500/20 blur-3xl"
+              className="pointer-events-none absolute -top-24 right-0 size-48 rounded-full bg-brand/20 blur-3xl"
             />
 
-            <div className="relative flex items-center gap-3 border-b border-white/10 px-6 py-5">
-              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-fuchsia-500 shadow-lg shadow-indigo-500/25">
+            <div className="relative flex items-center gap-3 border-b border-white/10 px-4 py-4 sm:px-6 sm:py-5">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-brand to-brand-end shadow-lg shadow-brand/25">
                 <UserRound className="size-5 text-white" />
               </div>
               <div className="min-w-0 flex-1">
@@ -204,12 +204,12 @@ export function ProfileDialog({
             </div>
 
             {loading && !user ? (
-              <div className="relative flex items-center justify-center gap-2 px-6 py-16 text-sm text-white/50">
+              <div className="relative flex items-center justify-center gap-2 px-4 py-16 text-sm text-white/50 sm:px-6">
                 <Loader2 className="size-4 animate-spin" />
                 正在加载账户信息…
               </div>
             ) : !user && error ? (
-              <div className="relative flex flex-col items-center gap-3 px-6 py-12 text-center">
+              <div className="relative flex flex-col items-center gap-3 px-4 py-12 text-center sm:px-6">
                 <AlertCircle className="size-8 text-red-400" />
                 <p className="text-sm text-red-300">{error}</p>
                 <Button
@@ -224,7 +224,7 @@ export function ProfileDialog({
                 </Button>
               </div>
             ) : (
-              <form onSubmit={(e) => void handleSubmit(e)} className="relative space-y-4 px-6 py-5">
+              <form onSubmit={(e) => void handleSubmit(e)} className="relative space-y-4 px-4 py-4 sm:px-6 sm:py-5">
                 <label className="block space-y-1.5">
                   <span className="text-xs font-medium text-white/60">用户名</span>
                   <input
@@ -239,7 +239,7 @@ export function ProfileDialog({
                     maxLength={64}
                     placeholder="请输入用户名"
                     autoComplete="username"
-                    className="h-10 w-full rounded-xl border border-white/10 bg-white/5 px-3 text-sm text-white outline-none transition-colors placeholder:text-white/25 focus:border-indigo-400/60 focus:bg-white/[0.07] disabled:opacity-50"
+                    className="h-10 w-full rounded-xl border border-white/10 bg-white/5 px-3 text-base text-white outline-none transition-colors placeholder:text-white/25 focus:border-brand-muted/60 focus:bg-white/[0.07] disabled:opacity-50 md:text-sm"
                   />
                 </label>
 
@@ -257,7 +257,7 @@ export function ProfileDialog({
                     maxLength={320}
                     placeholder="请输入邮箱"
                     autoComplete="email"
-                    className="h-10 w-full rounded-xl border border-white/10 bg-white/5 px-3 text-sm text-white outline-none transition-colors placeholder:text-white/25 focus:border-indigo-400/60 focus:bg-white/[0.07] disabled:opacity-50"
+                    className="h-10 w-full rounded-xl border border-white/10 bg-white/5 px-3 text-base text-white outline-none transition-colors placeholder:text-white/25 focus:border-brand-muted/60 focus:bg-white/[0.07] disabled:opacity-50 md:text-sm"
                   />
                 </label>
 
@@ -293,7 +293,7 @@ export function ProfileDialog({
                   <Button
                     type="submit"
                     disabled={saving || !dirty}
-                    className="bg-gradient-to-r from-indigo-500 to-fuchsia-500 text-white shadow-lg shadow-indigo-500/25 hover:from-indigo-400 hover:to-fuchsia-400 disabled:opacity-40"
+                    className="bg-gradient-to-r from-brand to-brand-end text-white shadow-lg shadow-brand/25 hover:from-brand-hover hover:to-brand-end-hover disabled:opacity-40"
                   >
                     {saving && <Loader2 className="animate-spin" />}
                     保存修改

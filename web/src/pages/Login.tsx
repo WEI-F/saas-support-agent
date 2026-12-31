@@ -56,17 +56,17 @@ export default function Login() {
   }
 
   return (
-    <div className="relative min-h-screen overflow-hidden bg-gradient-to-br from-indigo-950 via-slate-950 to-zinc-950">
+    <div className="relative min-h-dvh overflow-hidden bg-gradient-to-br from-brand/25 via-slate-950 to-zinc-950">
       {/* 漂浮光斑 */}
       <motion.div
         aria-hidden
-        className="absolute -top-32 -left-32 size-96 rounded-full bg-indigo-600/30 blur-3xl"
+        className="absolute -top-32 -left-32 size-96 rounded-full bg-brand/30 blur-3xl"
         animate={{ x: [0, 60, 0], y: [0, 40, 0] }}
         transition={{ duration: 18, repeat: Infinity, ease: "easeInOut" }}
       />
       <motion.div
         aria-hidden
-        className="absolute -right-32 -bottom-32 size-[28rem] rounded-full bg-fuchsia-600/20 blur-3xl"
+        className="absolute -right-32 -bottom-32 size-[28rem] rounded-full bg-brand-end/20 blur-3xl"
         animate={{ x: [0, -70, 0], y: [0, -50, 0] }}
         transition={{ duration: 22, repeat: Infinity, ease: "easeInOut" }}
       />
@@ -85,19 +85,19 @@ export default function Login() {
         initial={{ opacity: 0, y: 24, scale: 0.97 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
-        className="relative z-10 flex min-h-screen items-center justify-center px-4"
+        className="relative z-10 flex min-h-dvh items-center justify-center px-4 py-8"
       >
-        <div className="w-full max-w-md rounded-2xl border border-white/10 bg-white/[0.04] p-8 shadow-2xl shadow-indigo-950/60 backdrop-blur-xl">
+        <div className="w-full max-w-md rounded-2xl border border-white/10 bg-white/[0.04] p-6 shadow-2xl shadow-black/50 backdrop-blur-xl sm:p-8">
           {/* Logo + 标题 */}
-          <div className="mb-8 flex flex-col items-center gap-4">
+          <div className="mb-6 flex flex-col items-center gap-4 sm:mb-8">
             <motion.div
               whileHover={{ rotate: 8, scale: 1.05 }}
-              className="flex size-14 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-fuchsia-500 shadow-lg shadow-indigo-500/40"
+              className="flex size-14 items-center justify-center rounded-2xl bg-gradient-to-br from-brand to-brand-end shadow-lg shadow-brand/40"
             >
               <Bot className="size-7 text-white" />
             </motion.div>
             <div className="text-center">
-              <h1 className="text-2xl font-bold tracking-tight text-white">
+              <h1 className="text-xl font-bold tracking-tight text-white sm:text-2xl">
                 SaaS 支持代理
               </h1>
               <p className="mt-1 text-sm text-white/50">
@@ -226,7 +226,7 @@ export default function Login() {
                 type="submit"
                 size="lg"
                 disabled={loading}
-                className="h-11 w-full bg-gradient-to-r from-indigo-500 to-fuchsia-500 font-semibold text-white shadow-lg shadow-indigo-500/30 hover:from-indigo-400 hover:to-fuchsia-400"
+                className="h-11 w-full bg-gradient-to-r from-brand to-brand-end font-semibold text-white shadow-lg shadow-brand/30 hover:from-brand-hover hover:to-brand-end-hover"
               >
                 {loading && <Loader2 className="animate-spin" />}
                 {mode === "login" ? "登 录" : "注册并登录"}
