@@ -11,6 +11,7 @@
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-yellow.svg)
 
 🔗 **在线体验**：<http://wyflytosky.dpdns.org/>
 
@@ -227,4 +228,4 @@ npm run build        # 产物在 web/dist
 
 ## 📄 许可证
 
-本项目目前尚未指定开源许可证。
+本项目基于 [MIT License](LICENSE) 开源。
