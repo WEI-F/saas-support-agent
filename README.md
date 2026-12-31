@@ -12,6 +12,8 @@
 ![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
 
+🔗 **在线体验**：<http://wyflytosky.dpdns.org/>
+
 ## 📖 项目简介
 
 SaaS Support Agent 是一个前后端分离的全栈 AI 客服 / 支持助手项目：
